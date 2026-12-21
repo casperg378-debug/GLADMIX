@@ -602,7 +602,7 @@ class MainActivity : Activity() {
                     musicInputSub = sel.third
                     buildMixerStrips()
                     if (which == 0) {
-                        selectTab(2)
+                        switchTab(2)
                     }
                 }
                 .setNegativeButton("Tutup", null)
