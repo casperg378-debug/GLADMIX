@@ -19,37 +19,48 @@ import kotlin.math.pow
 import kotlin.math.roundToInt
 
 /**
- * Interactive visual parametric EQ curve view with draggable frequency/gain nodes.
- * Maps smoothly onto GLADMIX's live 3-band EQ (Low Shelf, Mid Bell, High Shelf) + HPF slope.
+ * Interactive 7-Band Visual Pro EQ.
+ * Bands:
+ * 1=SUB (60Hz shelf), 2=LOW (140Hz bell), 3=L-MID (380Hz bell),
+ * 4=MID (1kHz bell), 5=U-MID (2.4kHz bell), 6=PRES (4.5kHz bell), 7=AIR (10kHz shelf).
  */
 class ParametricEqView(
     context: Context,
-    private var hpfEnabled: Boolean = true,
-    private var lowFreq: Float = 120f,
+    private var hpfEnabled: Boolean = false,
+    private var hpfFreq: Float = 85f,
+    private var subFreq: Float = 60f,
+    private var subDb: Float = 0f,
+    private var lowFreq: Float = 140f,
     private var lowDb: Float = 0f,
-    private var midFreq: Float = 1200f,
+    private var lowMidFreq: Float = 380f,
+    private var lowMidDb: Float = 0f,
+    private var midFreq: Float = 1000f,
     private var midDb: Float = 0f,
-    private var highFreq: Float = 8000f,
+    private var upperMidFreq: Float = 2400f,
+    private var upperMidDb: Float = 0f,
+    private var presFreq: Float = 4500f,
+    private var presDb: Float = 0f,
+    private var highFreq: Float = 10000f,
     private var highDb: Float = 0f,
-    private val onChanged: (lowDb: Float, midDb: Float, highDb: Float) -> Unit
+    private val onChanged: (gains: FloatArray, freqs: FloatArray) -> Unit
 ) : View(context) {
 
-    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0e1621") }
+    private val bgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0c141e") }
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#2d435a"); style = Paint.Style.STROKE; strokeWidth = 2f
     }
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#1e2e40"); style = Paint.Style.STROKE; strokeWidth = 1.2f
+        color = Color.parseColor("#1a293a"); style = Paint.Style.STROKE; strokeWidth = 1.2f
     }
     private val zeroLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#355270"); style = Paint.Style.STROKE; strokeWidth = 1.8f
         pathEffect = DashPathEffect(floatArrayOf(8f, 6f), 0f)
     }
     private val labelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#6f8da8"); textSize = 20f; textAlign = Paint.Align.CENTER
+        color = Color.parseColor("#6f8da8"); textSize = 18f; textAlign = Paint.Align.CENTER
     }
     private val dbLabelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#6f8da8"); textSize = 18f; textAlign = Paint.Align.RIGHT
+        color = Color.parseColor("#6f8da8"); textSize = 17f; textAlign = Paint.Align.RIGHT
     }
     private val curvePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#57c7ff"); style = Paint.Style.STROKE; strokeWidth = 4.2f
@@ -59,21 +70,21 @@ class ParametricEqView(
     private val nodeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2.6f
+        color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2.4f
     }
     private val nodeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#08121c"); textSize = 20f; isFakeBoldText = true; textAlign = Paint.Align.CENTER
+        color = Color.parseColor("#08121c"); textSize = 17f; isFakeBoldText = true; textAlign = Paint.Align.CENTER
     }
     private val readoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#d8effe"); textSize = 21f; isFakeBoldText = true; textAlign = Paint.Align.LEFT
+        color = Color.parseColor("#d8effe"); textSize = 19f; isFakeBoldText = true; textAlign = Paint.Align.LEFT
     }
 
     private val curvePath = Path()
     private val fillPath = Path()
-    private var activeNode = -1 // 0=LOW, 1=MID, 2=HIGH
+    private var activeNode = -1
 
-    private val padL = 52f
-    private val padR = 20f
+    private val padL = 48f
+    private val padR = 18f
     private val padT = 34f
     private val padB = 34f
     private val minFreq = 20f
@@ -81,102 +92,179 @@ class ParametricEqView(
     private val minDb = -15f
     private val maxDb = 15f
 
+    private val bandCount = 7
     private val nodeColors = intArrayOf(
-        Color.parseColor("#38c9e0"), // LOW cyan
-        Color.parseColor("#36c98e"), // MID emerald
-        Color.parseColor("#f5c56b")  // HIGH amber
+        Color.parseColor("#22d3ee"), // 1 SUB cyan
+        Color.parseColor("#38bdf8"), // 2 LOW sky
+        Color.parseColor("#60a5fa"), // 3 L-MID blue
+        Color.parseColor("#36c98e"), // 4 MID emerald
+        Color.parseColor("#84cc16"), // 5 U-MID lime
+        Color.parseColor("#f59e0b"), // 6 PRES amber
+        Color.parseColor("#a78bfa")  // 7 AIR violet
     )
+    private val bandNames = arrayOf("SUB", "LOW", "L-MID", "MID", "U-MID", "PRES", "AIR")
+    private val bandFreqMin = floatArrayOf(30f, 80f, 200f, 600f, 1400f, 2800f, 6500f)
+    private val bandFreqMax = floatArrayOf(110f, 260f, 700f, 1800f, 3800f, 7500f, 16000f)
 
-    fun setBands(hpf: Boolean, lDb: Float, mDb: Float, hDb: Float) {
-        hpfEnabled = hpf
-        lowDb = lDb.coerceIn(-12f, 12f)
-        midDb = mDb.coerceIn(-12f, 12f)
-        highDb = hDb.coerceIn(-12f, 12f)
+    fun setParams(
+        hpfOn: Boolean,
+        hpfF: Float,
+        gains: FloatArray,
+        freqs: FloatArray? = null
+    ) {
+        hpfEnabled = hpfOn
+        hpfFreq = hpfF
+        if (gains.size >= 7) {
+            subDb = gains[0].coerceIn(minDb, maxDb)
+            lowDb = gains[1].coerceIn(minDb, maxDb)
+            lowMidDb = gains[2].coerceIn(minDb, maxDb)
+            midDb = gains[3].coerceIn(minDb, maxDb)
+            upperMidDb = gains[4].coerceIn(minDb, maxDb)
+            presDb = gains[5].coerceIn(minDb, maxDb)
+            highDb = gains[6].coerceIn(minDb, maxDb)
+        }
+        if (freqs != null && freqs.size >= 7) {
+            subFreq = freqs[0].coerceIn(bandFreqMin[0], bandFreqMax[0])
+            lowFreq = freqs[1].coerceIn(bandFreqMin[1], bandFreqMax[1])
+            lowMidFreq = freqs[2].coerceIn(bandFreqMin[2], bandFreqMax[2])
+            midFreq = freqs[3].coerceIn(bandFreqMin[3], bandFreqMax[3])
+            upperMidFreq = freqs[4].coerceIn(bandFreqMin[4], bandFreqMax[4])
+            presFreq = freqs[5].coerceIn(bandFreqMin[5], bandFreqMax[5])
+            highFreq = freqs[6].coerceIn(bandFreqMin[6], bandFreqMax[6])
+        }
         invalidate()
     }
 
-    private fun freqToX(freq: Float): Float {
-        val w = (width - padL - padR).coerceAtLeast(1f)
-        val norm = (log10(freq.coerceIn(minFreq, maxFreq)) - log10(minFreq)) / (log10(maxFreq) - log10(minFreq))
-        return padL + norm * w
+    private fun getFreq(i: Int): Float = when (i) {
+        0 -> subFreq; 1 -> lowFreq; 2 -> lowMidFreq; 3 -> midFreq
+        4 -> upperMidFreq; 5 -> presFreq; else -> highFreq
     }
 
-    private fun xToFreq(x: Float): Float {
-        val w = (width - padL - padR).coerceAtLeast(1f)
-        val norm = ((x - padL) / w).coerceIn(0f, 1f)
-        val expVal = log10(minFreq) + norm * (log10(maxFreq) - log10(minFreq))
-        return 10f.pow(expVal)
+    private fun getDb(i: Int): Float = when (i) {
+        0 -> subDb; 1 -> lowDb; 2 -> lowMidDb; 3 -> midDb
+        4 -> upperMidDb; 5 -> presDb; else -> highDb
     }
 
-    private fun dbToY(db: Float): Float {
-        val h = (height - padT - padB).coerceAtLeast(1f)
-        val norm = (maxDb - db.coerceIn(minDb, maxDb)) / (maxDb - minDb)
-        return padT + norm * h
-    }
-
-    private fun yToDb(y: Float): Float {
-        val h = (height - padT - padB).coerceAtLeast(1f)
-        val norm = ((y - padT) / h).coerceIn(0f, 1f)
-        return (maxDb - norm * (maxDb - minDb)).coerceIn(-12f, 12f)
-    }
-
-    private fun responseDbAt(freq: Float): Float {
-        val lf = ln(freq.coerceAtLeast(10f))
-        // HPF 85Hz visual roll-off
-        var total = 0f
-        if (hpfEnabled && freq < 160f) {
-            val ratio = (85f / freq.coerceAtLeast(15f))
-            total -= (ratio * ratio * 2.2f).coerceAtMost(14.5f)
+    private fun setNode(i: Int, f: Float, d: Float) {
+        val cf = f.coerceIn(bandFreqMin[i], bandFreqMax[i])
+        val cd = d.coerceIn(minDb, maxDb)
+        when (i) {
+            0 -> { subFreq = cf; subDb = cd }
+            1 -> { lowFreq = cf; lowDb = cd }
+            2 -> { lowMidFreq = cf; lowMidDb = cd }
+            3 -> { midFreq = cf; midDb = cd }
+            4 -> { upperMidFreq = cf; upperMidDb = cd }
+            5 -> { presFreq = cf; presDb = cd }
+            else -> { highFreq = cf; highDb = cd }
         }
-        // Smooth low shelf curve
-        val lowSlope = 1f / (1f + exp((lf - ln(lowFreq * 1.4f)) * 2.2f))
-        total += lowDb * lowSlope
-        // Mid bell peaking curve
-        val midDist = (lf - ln(midFreq)) / 0.85f
-        total += midDb * exp(-midDist * midDist)
-        // Smooth high shelf curve
-        val highSlope = 1f / (1f + exp((ln(highFreq * 0.65f) - lf) * 2.2f))
-        total += highDb * highSlope
-        return total.coerceIn(minDb, maxDb)
     }
+
+    private fun freqToX(freq: Float, w: Float): Float {
+        val t = (ln(freq.coerceIn(minFreq, maxFreq) / minFreq) / ln(maxFreq / minFreq))
+        return padL + t * (w - padL - padR)
+    }
+
+    private fun xToFreq(x: Float, w: Float): Float {
+        val t = ((x - padL) / (w - padL - padR)).coerceIn(0f, 1f)
+        return minFreq * (maxFreq / minFreq).pow(t)
+    }
+
+    private fun dbToY(db: Float, h: Float): Float {
+        val t = (maxDb - db.coerceIn(minDb, maxDb)) / (maxDb - minDb)
+        return padT + t * (h - padT - padB)
+    }
+
+    private fun yToDb(y: Float, h: Float): Float {
+        val t = ((y - padT) / (h - padT - padB)).coerceIn(0f, 1f)
+        return maxDb - t * (maxDb - minDb)
+    }
+
+    private fun bellDb(f: Float, center: Float, gain: Float, widthOct: Float): Float {
+        if (abs(gain) < 0.05f) return 0f
+        val d = log10(f / center) / log10(2.0).toFloat()
+        return gain * exp(-(d * d) / (2f * widthOct * widthOct))
+    }
+
+    private fun lowShelfDb(f: Float, corner: Float, gain: Float): Float {
+        if (abs(gain) < 0.05f) return 0f
+        val ratio = (f / corner).coerceAtLeast(0.01f)
+        return gain / (1f + ratio.pow(2.4f))
+    }
+
+    private fun highShelfDb(f: Float, corner: Float, gain: Float): Float {
+        if (abs(gain) < 0.05f) return 0f
+        val ratio = (corner / f).coerceAtLeast(0.01f)
+        return gain / (1f + ratio.pow(2.4f))
+    }
+
+    private fun evalResponseDb(f: Float): Float {
+        var total = 0f
+        total += lowShelfDb(f, subFreq, subDb)
+        total += bellDb(f, lowFreq, lowDb, 0.58f)
+        total += bellDb(f, lowMidFreq, lowMidDb, 0.52f)
+        total += bellDb(f, midFreq, midDb, 0.52f)
+        total += bellDb(f, upperMidFreq, upperMidDb, 0.48f)
+        total += bellDb(f, presFreq, presDb, 0.50f)
+        total += highShelfDb(f, highFreq, highDb)
+        if (hpfEnabled && f < hpfFreq * 2.5f) {
+            val r = hpfFreq / f.coerceAtLeast(10f)
+            val atten = -10f * log10((1f + r.pow(4f)).toDouble()).toFloat()
+            total += atten.coerceAtLeast(-24f)
+        }
+        return total.coerceIn(-18f, 18f)
+    }
+
+    private fun formatFreq(f: Float): String =
+        if (f >= 1000f) String.format("%.1fk", f / 1000f) else "${f.roundToInt()}Hz"
 
     override fun onDraw(canvas: Canvas) {
         super.onDraw(canvas)
-        val wf = width.toFloat()
-        val hf = height.toFloat()
-        canvas.drawRoundRect(1f, 1f, wf - 1f, hf - 1f, 18f, 18f, bgPaint)
-        canvas.drawRoundRect(1f, 1f, wf - 1f, hf - 1f, 18f, 18f, borderPaint)
+        val w = width.toFloat()
+        val h = height.toFloat()
+        if (w < 80f || h < 80f) return
 
-        // Frequency grid lines
-        val freqs = floatArrayOf(30f, 50f, 100f, 200f, 500f, 1000f, 2000f, 5000f, 10000f)
-        val fLabels = arrayOf("30", "50", "100", "200", "500", "1k", "2k", "5k", "10k")
+        canvas.drawRoundRect(0f, 0f, w, h, 14f, 14f, bgPaint)
+        canvas.drawRoundRect(1f, 1f, w - 1f, h - 1f, 14f, 14f, borderPaint)
+
+        // Vertical logarithmic frequency grid
+        val freqs = floatArrayOf(50f, 100f, 200f, 500f, 1000f, 2000f, 5000f, 10000f)
+        val fLabels = arrayOf("50", "100", "200", "500", "1k", "2k", "5k", "10k")
         freqs.forEachIndexed { idx, f ->
-            val x = freqToX(f)
-            canvas.drawLine(x, padT, x, hf - padB, gridPaint)
-            canvas.drawText(fLabels[idx], x, hf - 10f, labelPaint)
+            val x = freqToX(f, w)
+            canvas.drawLine(x, padT, x, h - padB, gridPaint)
+            canvas.drawText(fLabels[idx], x, h - 10f, labelPaint)
         }
 
-        // dB grid lines
+        // Horizontal dB grid
         val dbs = floatArrayOf(-12f, -6f, 0f, 6f, 12f)
         dbs.forEach { d ->
-            val y = dbToY(d)
-            canvas.drawLine(padL, y, wf - padR, y, if (d == 0f) zeroLinePaint else gridPaint)
+            val y = dbToY(d, h)
+            canvas.drawLine(padL, y, w - padR, y, if (d == 0f) zeroLinePaint else gridPaint)
             val txt = if (d > 0f) "+${d.toInt()}" else "${d.toInt()}"
             canvas.drawText(txt, padL - 8f, y + 6f, dbLabelPaint)
         }
 
-        // Build smooth EQ response curve
+        // Header readout
+        val rTxt = if (activeNode in 0 until bandCount) {
+            val d = getDb(activeNode)
+            val sign = if (d > 0f) "+" else ""
+            "Band ${activeNode + 1} (${bandNames[activeNode]}): ${formatFreq(getFreq(activeNode))}  •  $sign${String.format("%.1f", d)} dB"
+        } else {
+            val hpfTxt = if (hpfEnabled) "HPF ${hpfFreq.toInt()}Hz ON" else "HPF OFF"
+            "7-Band Pro EQ  •  $hpfTxt  •  Geser titik 1–7"
+        }
+        canvas.drawText(rTxt, padL, 23f, readoutPaint)
+
+        // Smooth filled EQ curve
         val steps = 110
-        val startX = padL
-        val endX = wf - padR
-        val zeroY = dbToY(0f)
+        val zeroY = dbToY(0f, h)
         curvePath.reset()
         fillPath.reset()
         for (i in 0..steps) {
             val t = i.toFloat() / steps
-            val x = startX + t * (endX - startX)
-            val db = responseDbAt(xToFreq(x))
-            val y = dbToY(db)
+            val x = padL + t * (w - padL - padR)
+            val f = minFreq * (maxFreq / minFreq).pow(t)
+            val y = dbToY(evalResponseDb(f), h)
             if (i == 0) {
                 curvePath.moveTo(x, y)
                 fillPath.moveTo(x, zeroY)
@@ -186,86 +274,73 @@ class ParametricEqView(
                 fillPath.lineTo(x, y)
             }
         }
-        fillPath.lineTo(endX, zeroY)
+        fillPath.lineTo(w - padR, zeroY)
         fillPath.close()
 
         fillPaint.shader = LinearGradient(
-            0f, padT, 0f, hf - padB,
-            intArrayOf(Color.argb(95, 56, 201, 224), Color.argb(18, 56, 201, 224), Color.argb(75, 54, 201, 142)),
+            0f, padT, 0f, h - padB,
+            intArrayOf(Color.argb(95, 56, 201, 224), Color.argb(18, 56, 201, 224), Color.argb(72, 167, 139, 250)),
             floatArrayOf(0f, 0.5f, 1f),
             Shader.TileMode.CLAMP
         )
         canvas.drawPath(fillPath, fillPaint)
         canvas.drawPath(curvePath, curvePaint)
 
-        // Draw 3 interactive band nodes
-        val nodeFreqs = floatArrayOf(lowFreq, midFreq, highFreq)
-        val nodeDbs = floatArrayOf(lowDb, midDb, highDb)
-        for (i in 0..2) {
-            val nx = freqToX(nodeFreqs[i])
-            val ny = dbToY(nodeDbs[i])
-            val c = nodeColors[i]
-            val r = if (activeNode == i) 22f else 17f
-            nodeGlowPaint.color = Color.argb(if (activeNode == i) 120 else 65, Color.red(c), Color.green(c), Color.blue(c))
-            canvas.drawCircle(nx, ny, r + 10f, nodeGlowPaint)
-            nodeFillPaint.color = c
+        // Draw 7 draggable nodes
+        for (i in 0 until bandCount) {
+            val nx = freqToX(getFreq(i), w)
+            val ny = dbToY(getDb(i), h)
+            val col = nodeColors[i]
+            val r = if (i == activeNode) 20f else 15.5f
+            nodeGlowPaint.color = Color.argb(if (i == activeNode) 115 else 65, Color.red(col), Color.green(col), Color.blue(col))
+            canvas.drawCircle(nx, ny, r + 9f, nodeGlowPaint)
+            nodeFillPaint.color = col
             canvas.drawCircle(nx, ny, r, nodeFillPaint)
             canvas.drawCircle(nx, ny, r, nodeRingPaint)
-            canvas.drawText("${i + 1}", nx, ny + 7f, nodeTextPaint)
+            canvas.drawText("${i + 1}", nx, ny + 6f, nodeTextPaint)
         }
-
-        // Top readout
-        val readout = "L ${fmtDb(lowDb)}  •  M ${fmtDb(midDb)}  •  H ${fmtDb(highDb)}" + if (hpfEnabled) "  •  HPF 85Hz" else ""
-        canvas.drawText(readout, padL, 24f, readoutPaint)
-    }
-
-    private fun fmtDb(v: Float): String {
-        val r = v.roundToInt()
-        return if (r > 0) "+${r}dB" else "${r}dB"
     }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = event.x
-        val y = event.y
-        when (event.action) {
+        val w = width.toFloat()
+        val h = height.toFloat()
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                val xs = floatArrayOf(freqToX(lowFreq), freqToX(midFreq), freqToX(highFreq))
-                val ys = floatArrayOf(dbToY(lowDb), dbToY(midDb), dbToY(highDb))
-                var best = -1
-                var bestDist = 72f
-                for (i in 0..2) {
-                    val d = abs(x - xs[i]) + abs(y - ys[i])
-                    if (d < bestDist) {
-                        bestDist = d
-                        best = i
+                parent?.requestDisallowInterceptTouchEvent(true)
+                var bestIdx = -1
+                var bestDist = Float.MAX_VALUE
+                for (i in 0 until bandCount) {
+                    val dx = event.x - freqToX(getFreq(i), w)
+                    val dy = event.y - dbToY(getDb(i), h)
+                    val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                    if (dist < bestDist) {
+                        bestDist = dist
+                        bestIdx = i
                     }
                 }
-                if (best != -1) {
-                    activeNode = best
-                    parent?.requestDisallowInterceptTouchEvent(true)
+                if (bestIdx >= 0 && bestDist <= 68f) {
+                    activeNode = bestIdx
                     invalidate()
                     return true
                 }
             }
             MotionEvent.ACTION_MOVE -> {
-                if (activeNode != -1) {
-                    val newDb = yToDb(y)
-                    val newFreq = xToFreq(x)
-                    when (activeNode) {
-                        0 -> { lowDb = newDb; lowFreq = newFreq.coerceIn(55f, 380f) }
-                        1 -> { midDb = newDb; midFreq = newFreq.coerceIn(320f, 3800f) }
-                        2 -> { highDb = newDb; highFreq = newFreq.coerceIn(2200f, 14000f) }
-                    }
-                    onChanged(lowDb, midDb, highDb)
+                if (activeNode in 0 until bandCount) {
+                    val nf = xToFreq(event.x, w)
+                    val nd = yToDb(event.y, h)
+                    setNode(activeNode, nf, nd)
+                    onChanged(
+                        floatArrayOf(subDb, lowDb, lowMidDb, midDb, upperMidDb, presDb, highDb),
+                        floatArrayOf(subFreq, lowFreq, lowMidFreq, midFreq, upperMidFreq, presFreq, highFreq)
+                    )
                     invalidate()
                     return true
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                if (activeNode != -1) {
+                if (activeNode >= 0) {
                     activeNode = -1
-                    parent?.requestDisallowInterceptTouchEvent(false)
                     invalidate()
                     return true
                 }

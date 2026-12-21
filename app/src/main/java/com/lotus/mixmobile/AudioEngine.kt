@@ -97,6 +97,14 @@ class AudioEngine(private val context: Context) {
     @Volatile var echoMix: Float = 0.20f
     @Volatile var echoFeedback: Float = 0.32f
     @Volatile var echoDelayMs: Int = 260
+    @Volatile var pingPongMix: Float = 0.26f
+    @Volatile var pingPongFeedback: Float = 0.40f
+    @Volatile var pingPongDelayMs: Int = 320
+    @Volatile var pingPongSpread: Float = 0.85f
+    @Volatile var chorusMix: Float = 0.25f
+    @Volatile var chorusRateHz: Float = 1.2f
+    @Volatile var chorusDepth: Float = 0.55f
+    @Volatile var widenerWidth: Float = 1.25f
     @Volatile var harmonyMix: Float = 0.35f
     @Volatile var harmonyMode: Int = 0 // 0=+3rd, 1=-3rd, 2=+5th, 3=OCT+, 4=DUO
 
@@ -124,9 +132,14 @@ class AudioEngine(private val context: Context) {
 
     // Vocal DSP blocks
     private val hpf = BiquadFilter()
+    private val eqSub = BiquadFilter()
     private val eqLow = BiquadFilter()
+    private val eqLowMid = BiquadFilter()
     private val eqMid = BiquadFilter()
+    private val eqUpperMid = BiquadFilter()
+    private val eqPres = BiquadFilter()
     private val eqHigh = BiquadFilter()
+    private val clarityExciter = VocalClarityExciter(sampleRate.toFloat())
     private val gate = SmoothNoiseGate(sampleRate.toFloat())
     private val comp = VocalCompressor(sampleRate.toFloat())
     private val deEsser = VocalDeEsser(sampleRate.toFloat())
@@ -136,6 +149,12 @@ class AudioEngine(private val context: Context) {
     private val reverbL = VocalReverb(sampleRate)
     private val reverbR = VocalReverb(sampleRate + 37)
     private val echo = EchoDelay(sampleRate, maxDelayMs = 650)
+    private val pingPong = PingPongDelay(sampleRate, maxDelayMs = 950)
+    private val ppOutPair = FloatArray(2)
+    private val chorus = VocalChorus(sampleRate)
+    private val chOutPair = FloatArray(2)
+    private val widener = StereoWidener(sampleRate)
+    private val wdOutPair = FloatArray(2)
 
     init {
         syncFilters(0)
@@ -155,10 +174,14 @@ class AudioEngine(private val context: Context) {
         if (channelIndex != 0) return
         val ch = channels[0]
         val sr = sampleRate.toFloat()
-        hpf.setHighPass(sr, 85f, 0.707f)
-        eqLow.setLowShelf(sr, 120f, ch.eqLowDb, 0.707f)
-        eqMid.setPeaking(sr, 1200f, ch.eqMidDb, 0.9f)
-        eqHigh.setHighShelf(sr, 8000f, ch.eqHighDb, 0.707f)
+        hpf.setHighPass(sr, ch.hpfFreq.coerceIn(40f, 220f), 0.707f)
+        eqSub.setLowShelf(sr, ch.eqSubFreq.coerceIn(30f, 120f), ch.eqSubDb, 0.707f)
+        eqLow.setPeaking(sr, ch.eqLowFreq.coerceIn(70f, 280f), ch.eqLowDb, 1.1f)
+        eqLowMid.setPeaking(sr, ch.eqLowMidFreq.coerceIn(180f, 750f), ch.eqLowMidDb, 1.35f)
+        eqMid.setPeaking(sr, ch.eqMidFreq.coerceIn(550f, 2000f), ch.eqMidDb, 1.1f)
+        eqUpperMid.setPeaking(sr, ch.eqUpperMidFreq.coerceIn(1300f, 4000f), ch.eqUpperMidDb, 1.3f)
+        eqPres.setPeaking(sr, ch.eqPresFreq.coerceIn(2400f, 7500f), ch.eqPresenceDb, 1.25f)
+        eqHigh.setHighShelf(sr, ch.eqHighFreq.coerceIn(6000f, 16500f), ch.eqHighDb, 0.707f)
     }
 
     fun getAvailableInputDevices(): List<AudioDeviceInfo> {
@@ -301,6 +324,14 @@ class AudioEngine(private val context: Context) {
                     val dlyMix = echoMix
                     val dlyFb = echoFeedback
                     val dlyMs = echoDelayMs
+                    val ppMix = pingPongMix
+                    val ppFb = pingPongFeedback
+                    val ppMs = pingPongDelayMs
+                    val ppSpread = pingPongSpread
+                    val chMix = chorusMix
+                    val chRate = chorusRateHz
+                    val chDepth = chorusDepth
+                    val wdWidth = widenerWidth
                     val hrmMix = harmonyMix
                     val hrmMode = harmonyMode
 
@@ -313,9 +344,16 @@ class AudioEngine(private val context: Context) {
                             dry = hpf.process(dry)
                         }
                         if (ch0.eqEnabled) {
+                            dry = eqSub.process(dry)
                             dry = eqLow.process(dry)
+                            dry = eqLowMid.process(dry)
                             dry = eqMid.process(dry)
+                            dry = eqUpperMid.process(dry)
+                            dry = eqPres.process(dry)
                             dry = eqHigh.process(dry)
+                        }
+                        if (ch0.clarityEnabled) {
+                            dry = clarityExciter.process(dry, ch0.clarityAmount)
                         }
                         if (ch0.gateEnabled) {
                             dry = gate.process(dry, ch0.gateThreshold)
@@ -332,13 +370,16 @@ class AudioEngine(private val context: Context) {
                             )
                         }
 
-                        val ch0Abs = abs(dry)
-                        if (ch0Abs > ch0Peak) ch0Peak = ch0Abs
+                        if (ch0Audible) {
+                            val ch0Abs = abs(dry)
+                            if (ch0Abs > ch0Peak) ch0Peak = ch0Abs
+                        }
 
                         var mixL = 0f
                         var mixR = 0f
                         var revSendSum = 0f
                         var dlySendSum = 0f
+                        var ppSendSum = 0f
                         var hrmOut = 0f
 
                         val fxBus = channels[2]
@@ -356,16 +397,43 @@ class AudioEngine(private val context: Context) {
                             val chFxScale = ch0.aux2FxSend.coerceIn(0f, 1.5f)
                             revSendSum += vocalCombined * fxBus.reverbSend * fxGain * chFxScale
                             dlySendSum += dry * fxBus.echoSend * fxGain * chFxScale
+                            ppSendSum += dry * fxBus.pingPongSend * fxGain * chFxScale
                         }
 
                         // Shared FX Return Buses (Reverb & Delay)
                         val revOutL = if (fxBus.reverbEnabled && revMix > 0.001f) reverbL.process(revSendSum, revRoom) * revMix else 0f
                         val revOutR = if (fxBus.reverbEnabled && revMix > 0.001f) reverbR.process(revSendSum, revRoom) * revMix else 0f
-                        val dlyOut = if (fxBus.delayEnabled && dlyMix > 0.001f) echo.process(dlySendSum, dlyMs, dlyFb) * dlyMix else 0f
+                        val dlyOut = if ((ch0.delayEnabled || fxBus.delayEnabled) && dlyMix > 0.001f) echo.process(dlySendSum, dlyMs, dlyFb) * dlyMix else 0f
+                        var ppL = 0f
+                        var ppR = 0f
+                        if ((ch0.pingPongEnabled || fxBus.pingPongEnabled) && ppMix > 0.001f) {
+                            pingPong.processStereo(ppSendSum, ppMs, ppFb, ppSpread, ppOutPair)
+                            ppL = ppOutPair[0] * ppMix
+                            ppR = ppOutPair[1] * ppMix
+                        }
+
+                        // Vocal Stereo Chorus (vocal only)
+                        var chL = 0f
+                        var chR = 0f
+                        if (ch0Audible && (ch0.chorusEnabled || fxBus.chorusEnabled) && chMix > 0.001f) {
+                            chorus.processStereo(dry, chRate, chDepth, chOutPair)
+                            chL = chOutPair[0] * chMix
+                            chR = chOutPair[1] * chMix
+                        }
+
+                        var sumL = mixL + revOutL + dlyOut + ppL + chL
+                        var sumR = mixR + revOutR + dlyOut + ppR + chR
+
+                        // Stereo Widener (vocal bus only)
+                        if (ch0Audible && (ch0.widenerEnabled || fxBus.widenerEnabled)) {
+                            widener.processStereo(sumL, sumR, wdWidth, wdOutPair)
+                            sumL = wdOutPair[0]
+                            sumR = wdOutPair[1]
+                        }
 
                         // Master Gain + Soft Limiter
-                        val finalL = tanh(((mixL + revOutL + dlyOut) * mGainL).toDouble()).toFloat()
-                        val finalR = tanh(((mixR + revOutR + dlyOut) * mGainR).toDouble()).toFloat()
+                        val finalL = tanh((sumL * mGainL).toDouble()).toFloat()
+                        val finalR = tanh((sumR * mGainR).toDouble()).toFloat()
 
                         val absL = abs(finalL)
                         val absR = abs(finalR)
@@ -377,7 +445,7 @@ class AudioEngine(private val context: Context) {
                         outStereo[outIdx + 1] = (finalR * 32767f).toInt().toShort()
                     }
 
-                    channels[0].peakLevel = max(ch0Peak, channels[0].peakLevel * 0.72f)
+                    channels[0].peakLevel = if (ch0Audible) max(ch0Peak, channels[0].peakLevel * 0.76f) else 0f
                     outputPeakL = max(blockPeakL, outputPeakL * 0.75f)
                     outputPeakR = max(blockPeakR, outputPeakR * 0.75f)
                     compGainReductionDb = comp.lastGainReductionDb
@@ -435,9 +503,14 @@ class AudioEngine(private val context: Context) {
 
     private fun resetDspStates() {
         hpf.reset()
+        eqSub.reset()
         eqLow.reset()
+        eqLowMid.reset()
         eqMid.reset()
+        eqUpperMid.reset()
+        eqPres.reset()
         eqHigh.reset()
+        clarityExciter.reset()
         gate.reset()
         comp.reset()
         deEsser.reset()
@@ -445,5 +518,8 @@ class AudioEngine(private val context: Context) {
         reverbL.reset()
         reverbR.reset()
         echo.reset()
+        pingPong.reset()
+        chorus.reset()
+        widener.reset()
     }
 }

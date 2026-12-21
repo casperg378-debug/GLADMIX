@@ -437,3 +437,150 @@ class VocalDeEsser(sampleRate: Float) {
         return (input - sib) + sib * gain
     }
 }
+
+/**
+ * Transparent vocal Clarity & Air Exciter (~3.2 kHz high-passed subtle harmonic enhancer).
+ * Adds studio openness and articulation without harshness; zero GC in process().
+ */
+class VocalClarityExciter(sampleRate: Float) {
+    private val hp = BiquadFilter()
+    init {
+        hp.setHighPass(sampleRate, 3200f, 0.707f)
+    }
+    fun reset() { hp.reset() }
+    fun process(input: Float, amount: Float): Float {
+        if (amount <= 0.01f) return input
+        val hi = hp.process(input)
+        val excited = kotlin.math.tanh((hi * (1.4f + amount * 2.1f)).toDouble()).toFloat() * 0.55f
+        return input + (excited - hi) * (amount.coerceIn(0f, 1f) * 0.52f)
+    }
+}
+
+/**
+ * Stereo cross-feedback Ping-Pong Delay with analog-style HF damping.
+ * Pre-allocated buffers — zero GC in real-time audio loop.
+ */
+class PingPongDelay(private val sampleRate: Int, maxDelayMs: Int = 950) {
+    private val maxSamples = (sampleRate * maxDelayMs / 1000).coerceAtLeast(1024)
+    private val bufL = FloatArray(maxSamples)
+    private val bufR = FloatArray(maxSamples)
+    private var writeIdx = 0
+    private var lpL = 0f
+    private var lpR = 0f
+
+    fun reset() {
+        bufL.fill(0f)
+        bufR.fill(0f)
+        writeIdx = 0
+        lpL = 0f
+        lpR = 0f
+    }
+
+    /**
+     * Writes stereo ping-pong output into outPair[0] (L) and outPair[1] (R).
+     */
+    fun processStereo(input: Float, delayMs: Int, feedback: Float, spread: Float, outPair: FloatArray) {
+        val delaySamples = (delayMs.coerceIn(60, 900) * sampleRate / 1000)
+            .coerceIn(1, maxSamples - 1)
+        var readIdx = writeIdx - delaySamples
+        if (readIdx < 0) readIdx += maxSamples
+
+        val dL = bufL[readIdx]
+        val dR = bufR[readIdx]
+
+        // HF damping inside feedback loop for warm, musical tails
+        lpL = dL * 0.70f + lpL * 0.30f
+        lpR = dR * 0.70f + lpR * 0.30f
+
+        val fb = feedback.coerceIn(0f, 0.80f)
+        // Cross-feed: Left feeds Right, Right feeds Left
+        bufL[writeIdx] = (input + lpR * fb).coerceIn(-1.2f, 1.2f)
+        bufR[writeIdx] = (lpL * fb).coerceIn(-1.2f, 1.2f)
+
+        writeIdx++
+        if (writeIdx >= maxSamples) writeIdx = 0
+
+        val sp = spread.coerceIn(0f, 1f)
+        val mono = (dL + dR) * 0.5f
+        outPair[0] = mono + (dL - mono) * sp
+        outPair[1] = mono + (dR - mono) * sp
+    }
+}
+
+/**
+ * Lush stereo vocal Chorus (dual quadrature LFO modulated delay lines).
+ * Pre-allocated buffers — zero GC in real-time audio loop.
+ */
+class VocalChorus(private val sampleRate: Int) {
+    private val maxSamples = (sampleRate * 0.06f).toInt().coerceAtLeast(1024)
+    private val buf = FloatArray(maxSamples)
+    private var writeIdx = 0
+    private var phase = 0f
+
+    fun reset() {
+        buf.fill(0f)
+        writeIdx = 0
+        phase = 0f
+    }
+
+    fun processStereo(input: Float, rateHz: Float, depth: Float, outPair: FloatArray) {
+        buf[writeIdx] = input
+        val r = rateHz.coerceIn(0.2f, 4.5f)
+        val d = depth.coerceIn(0.05f, 1.0f)
+        val baseDelayMs = 14f
+        val modMs = 6.5f * d
+
+        val sL = kotlin.math.sin(phase.toDouble()).toFloat()
+        val sR = kotlin.math.cos(phase.toDouble()).toFloat()
+        val dL = ((baseDelayMs + sL * modMs) * sampleRate / 1000f).coerceIn(2f, (maxSamples - 2).toFloat())
+        val dR = ((baseDelayMs + sR * modMs) * sampleRate / 1000f).coerceIn(2f, (maxSamples - 2).toFloat())
+
+        outPair[0] = readInterp(dL)
+        outPair[1] = readInterp(dR)
+
+        writeIdx++
+        if (writeIdx >= maxSamples) writeIdx = 0
+        phase += (2.0 * kotlin.math.PI * r / sampleRate).toFloat()
+        if (phase >= (2.0 * kotlin.math.PI).toFloat()) phase -= (2.0 * kotlin.math.PI).toFloat()
+    }
+
+    private fun readInterp(delaySamples: Float): Float {
+        var idx = writeIdx - delaySamples
+        while (idx < 0f) idx += maxSamples
+        val i0 = idx.toInt() % maxSamples
+        val i1 = (i0 + 1) % maxSamples
+        val frac = idx - idx.toInt()
+        return buf[i0] + (buf[i1] - buf[i0]) * frac
+    }
+}
+
+/**
+ * Stereo Widener using micro-Haas stereo decorrelation + Mid/Side matrix.
+ * Pre-allocated buffer — zero GC in real-time audio loop.
+ */
+class StereoWidener(private val sampleRate: Int) {
+    private val haasSize = (sampleRate * 0.025f).toInt().coerceAtLeast(256)
+    private val haasBuf = FloatArray(haasSize)
+    private var idx = 0
+
+    fun reset() {
+        haasBuf.fill(0f)
+        idx = 0
+    }
+
+    fun processStereo(inL: Float, inR: Float, width: Float, outPair: FloatArray) {
+        val w = width.coerceIn(0f, 1.8f)
+        val mid = (inL + inR) * 0.5f
+        val sideBase = (inL - inR) * 0.5f
+
+        val delayed = haasBuf[idx]
+        haasBuf[idx] = mid
+        idx++
+        if (idx >= haasSize) idx = 0
+
+        val pseudoSide = (delayed - mid) * 0.45f
+        val side = sideBase + pseudoSide * (w * 0.65f)
+        outPair[0] = (mid + side * w).coerceIn(-1.2f, 1.2f)
+        outPair[1] = (mid - side * w).coerceIn(-1.2f, 1.2f)
+    }
+}
