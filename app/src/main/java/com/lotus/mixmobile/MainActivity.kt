@@ -20,7 +20,7 @@ import android.media.AudioManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
-import android.media.SoundPool
+import android.media.MediaPlayer
 import java.util.Locale
 import android.media.audiofx.Equalizer
 import android.media.audiofx.Visualizer
@@ -89,13 +89,11 @@ class MainActivity : Activity() {
     private lateinit var hrmModeRow: LinearLayout
     private lateinit var tapBarSlot: LinearLayout
     private lateinit var sfxPadGrid: LinearLayout
-    private var sfxPool: SoundPool? = null
-    private val sfxIds = mutableMapOf<String, Int>()
+    private val activeSfxPlayers = mutableListOf<MediaPlayer>()
     private var keepScreenOnEnabled: Boolean = true
     private var hapticEnabled: Boolean = true
     private var startupSfxEnabled: Boolean = true
     private var sfxVolume: Float = 0.90f
-    private var lastSfxStreamId: Int = 0
     private lateinit var presetListContainer: LinearLayout
     private lateinit var deviceSummary: TextView
 
@@ -390,7 +388,7 @@ class MainActivity : Activity() {
         releaseMusicVisualizer()
         try { musicEqFx?.release() } catch (_: Throwable) {}; musicEqFx = null; musicEqReady = false
         try { splashShimmerAnimator?.cancel() } catch (_: Throwable) {}; splashShimmerAnimator = null
-        try { sfxPool?.release() } catch (_: Throwable) {}; sfxPool = null; sfxIds.clear()
+        stopAllSfx()
         audioDeviceCallback?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }
         super.onDestroy()
     }
@@ -722,7 +720,7 @@ class MainActivity : Activity() {
             Toast.makeText(this, "Semua SFX dihentikan", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(6) })
         sfxActRow.addView(makePillBtn("TES NADA", false, emeraldColor) {
-            playSfxPad("ding")
+            playSfxPad("4")
             Toast.makeText(this, "Memutar nada tes...", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(36), 1f))
         sfxCfgCard.addView(sfxVolLbl)
@@ -1866,48 +1864,50 @@ class MainActivity : Activity() {
     }
 
     private fun initSfxPool() {
-        if (sfxPool != null) return
-        try {
-            val attrs = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                .build()
-            val pool = SoundPool.Builder()
-                .setMaxStreams(4)
-                .setAudioAttributes(attrs)
-                .build()
-            val entries = listOf(
-                "laugh" to R.raw.sfx_laugh,
-                "applause" to R.raw.sfx_applause,
-                "cheer" to R.raw.sfx_cheer,
-                "kiss" to R.raw.sfx_kiss,
-                "wow" to R.raw.sfx_wow,
-                "drum" to R.raw.sfx_drum,
-                "shock" to R.raw.sfx_shock,
-                "ding" to R.raw.sfx_ding
-            )
-            entries.forEach { (key, resId) ->
-                sfxIds[key] = pool.load(this, resId, 1)
-            }
-            sfxPool = pool
-        } catch (_: Throwable) {}
+        // No-op: MediaPlayer loads res/raw/pad_1..pad_8 directly with full clip length (no 1MB SoundPool cutoff)
+    }
+
+    private fun sfxResForKey(key: String): Int? = when (key) {
+        "1" -> R.raw.pad_1
+        "2" -> R.raw.pad_2
+        "3" -> R.raw.pad_3
+        "4" -> R.raw.pad_4
+        "5" -> R.raw.pad_5
+        "6" -> R.raw.pad_6
+        "7" -> R.raw.pad_7
+        "8" -> R.raw.pad_8
+        else -> null
     }
 
     private fun playSfxPad(key: String) {
-        initSfxPool()
-        val id = sfxIds[key] ?: return
+        val resId = sfxResForKey(key) ?: return
         val v = sfxVolume.coerceIn(0f, 1f)
         try {
-            lastSfxStreamId = sfxPool?.play(id, v, v, 1, 0, 1.0f) ?: 0
+            val mp = MediaPlayer.create(this, resId) ?: return
+            mp.setVolume(v, v)
+            activeSfxPlayers.add(mp)
+            mp.setOnCompletionListener { player ->
+                activeSfxPlayers.remove(player)
+                try { player.release() } catch (_: Throwable) {}
+            }
+            mp.setOnErrorListener { player, _, _ ->
+                activeSfxPlayers.remove(player)
+                try { player.release() } catch (_: Throwable) {}
+                true
+            }
+            mp.start()
         } catch (_: Throwable) {}
     }
 
     private fun stopAllSfx() {
-        try {
-            if (lastSfxStreamId != 0) sfxPool?.stop(lastSfxStreamId)
-            sfxPool?.autoPause()
-            lastSfxStreamId = 0
-        } catch (_: Throwable) {}
+        val copy = activeSfxPlayers.toList()
+        activeSfxPlayers.clear()
+        copy.forEach { mp ->
+            try {
+                if (mp.isPlaying) mp.stop()
+                mp.release()
+            } catch (_: Throwable) {}
+        }
     }
 
     private fun applyKeepScreenOn() {
@@ -2038,30 +2038,24 @@ class MainActivity : Activity() {
             topMargin = dp(8)
         })
 
-        // Card 2: SOUND PAD / SFX LIVE (4 columns x 2 rows)
+        // Card 2: SOUND PAD (4 columns x 2 rows — clean numeric pads 1..8)
         sfxPadGrid.removeAllViews()
-        val pads = listOf(
-            Triple("laugh", "😂", "TERTAWA" to "#f59e0b"),
-            Triple("applause", "👏", "TEPUK" to "#36c98e"),
-            Triple("cheer", "📣", "HORE" to "#38bdf8"),
-            Triple("kiss", "💋", "CIUM" to "#f472b6"),
-            Triple("wow", "😮", "WOW" to "#a78bfa"),
-            Triple("drum", "🥁", "DRUM" to "#fb923c"),
-            Triple("shock", "😱", "SYOK" to "#ef4444"),
-            Triple("ding", "🔔", "DING" to "#2dd4bf")
+        val padColors = listOf(
+            "#f59e0b", "#36c98e", "#38bdf8", "#f472b6",
+            "#a78bfa", "#fb923c", "#ef4444", "#2dd4bf"
         )
-        pads.chunked(4).forEachIndexed { rowIdx, chunk ->
+        (1..8).toList().chunked(4).forEachIndexed { rowIdx, chunk ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
-            chunk.forEachIndexed { colIdx, (key, icon, meta) ->
-                val (label, hex) = meta
-                val pColor = Color.parseColor(hex)
+            chunk.forEachIndexed { colIdx, num ->
+                val pColor = Color.parseColor(padColors[num - 1])
+                val key = num.toString()
                 val pad = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     background = cardBg(Color.parseColor("#101822"), borderColor, 10, 1)
-                    setPadding(dp(4), dp(12), dp(4), dp(10))
+                    setPadding(dp(4), dp(18), dp(4), dp(18))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
@@ -2074,17 +2068,11 @@ class MainActivity : Activity() {
                     }
                 }
                 pad.addView(TextView(this).apply {
-                    text = icon
-                    textSize = 20f
-                    gravity = Gravity.CENTER
-                })
-                pad.addView(TextView(this).apply {
-                    text = label
-                    textSize = 9f
+                    text = key
+                    textSize = 22f
                     typeface = Typeface.DEFAULT_BOLD
                     setTextColor(Color.WHITE)
                     gravity = Gravity.CENTER
-                    setPadding(0, dp(5), 0, 0)
                 })
                 row.addView(pad, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
                     if (colIdx < 3) rightMargin = dp(6)
