@@ -1137,8 +1137,7 @@ class MainActivity : Activity() {
             setOnClickListener { showAddChannelDialog() }
         }
         addStrip.addView(TextView(this).apply { text = "+"; textSize = 26f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor); gravity = Gravity.CENTER })
-        addStrip.addView(TextView(this).apply { text = "ADD
-CHANNEL"; textSize = 8f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText); gravity = Gravity.CENTER })
+        addStrip.addView(TextView(this).apply { text = "ADD\nCHANNEL"; textSize = 8f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText); gravity = Gravity.CENTER })
         mixerContainer.addView(addStrip, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(8) })
 
         // ==================== MASTER STRIP (DUAL MAIN L / MAIN R) ====================
