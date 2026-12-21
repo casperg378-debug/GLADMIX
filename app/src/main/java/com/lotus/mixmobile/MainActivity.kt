@@ -1564,37 +1564,73 @@ class MainActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildYoutubeTab(): View {
-        val sc = ScrollView(this).apply { setPadding(dp(10), dp(10), dp(10), dp(12)) }
-        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        // Use full-height vertical LinearLayout so YouTube fills all remaining screen space
+        val col = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+        }
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(surfaceColor, borderColor, 11, 1)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
+            setPadding(dp(8), dp(8), dp(8), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
+                bottomMargin = dp(6)
+            }
         }
-        card.addView(makePanelTitle("YOUTUBE MUSIC / KARAOKE — CHANNEL 2 (STEREO)", accentColor))
 
-        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(8)) }
+        val eqCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 10, 1)
+            setPadding(dp(10), dp(8), dp(10), dp(8))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+
+        val headerTv = makePanelTitle("YOUTUBE MUSIC / KARAOKE — CHANNEL 2 (STEREO)", accentColor)
+        card.addView(headerTv)
+
+        val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(6)) }
         ytInput = EditText(this).apply {
             hint = "Tempel link YouTube atau cari lagu karaoke..."
-            setHintTextColor(mutedText); setTextColor(textColor); textSize = 12f; isSingleLine = true
-            background = cardBg(slotBg, borderColor, 8, 1); setPadding(dp(10), dp(8), dp(10), dp(8))
+            setHintTextColor(mutedText); setTextColor(textColor); textSize = 11.5f; isSingleLine = true
+            background = cardBg(slotBg, borderColor, 8, 1); setPadding(dp(10), dp(6), dp(10), dp(6))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
         }
         inputRow.addView(ytInput)
-        inputRow.addView(makePillBtn("MUAT", true) { loadYoutubeFromInput() }, LinearLayout.LayoutParams(dp(66), dp(38)))
+        inputRow.addView(makePillBtn("MUAT", true) { loadYoutubeFromInput() }, LinearLayout.LayoutParams(dp(60), dp(34)))
         card.addView(inputRow)
 
-        val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(8)) }
-        ctrlRow.addView(makePillBtn("CARI KARAOKE", false) {
+        val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6)) }
+        ctrlRow.addView(makePillBtn("KARAOKE", false) {
             ytIframeLoaded = false
             ytWebView.loadUrl("https://m.youtube.com/results?search_query=karaoke+indonesia")
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) })
-        ctrlRow.addView(makePillBtn("RELOAD", false) { ytWebView.reload() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(34)).apply { rightMargin = dp(6) })
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
+        ctrlRow.addView(makePillBtn("RELOAD", false) { ytWebView.reload() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
+
+        var ytExpanded = false
+        val expandBtn = Button(this).apply {
+            text = "LUAS"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(accentColor)
+            background = cardBg(slotBg, accentColor, 7, 1)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            minHeight = dp(30)
+            minimumWidth = 0
+            setOnClickListener {
+                ytExpanded = !ytExpanded
+                inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                text = if (ytExpanded) "NORMAL" else "LUAS"
+                background = cardBg(if (ytExpanded) Color.parseColor("#1e3b56") else slotBg, accentColor, 7, 1)
+            }
+        }
+        ctrlRow.addView(expandBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
+
         ytVolPill = TextView(this).apply {
             text = "VOL YT: ${engine.getEffectiveYoutubeVolumePercent()}%"
-            textSize = 10f; typeface = Typeface.MONOSPACE; setTextColor(cyanColor); gravity = Gravity.END
+            textSize = 9.5f; typeface = Typeface.MONOSPACE; setTextColor(cyanColor); gravity = Gravity.END
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
         ctrlRow.addView(ytVolPill)
@@ -1605,6 +1641,8 @@ class MainActivity : Activity() {
             settings.javaScriptEnabled = true
             settings.domStorageEnabled = true
             settings.mediaPlaybackRequiresUserGesture = false
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
             settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             webChromeClient = WebChromeClient()
             webViewClient = object : WebViewClient() {
@@ -1615,21 +1653,15 @@ class MainActivity : Activity() {
             }
             loadUrl("https://m.youtube.com/results?search_query=karaoke+minus+one")
         }
-        card.addView(ytWebView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(260)))
+        card.addView(ytWebView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         col.addView(card)
 
-        val eqCard = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            background = cardBg(surfaceColor, borderColor, 11, 1)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
-        }
         eqCard.addView(makePanelTitle("PRESET EQ MUSIK (CH 2 ST)", emeraldColor))
         musicEqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         eqCard.addView(musicEqRow)
         col.addView(eqCard)
 
-        sc.addView(col)
-        return sc
+        return col
     }
 
     private fun buildMusicEqRow() {
