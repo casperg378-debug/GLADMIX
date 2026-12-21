@@ -37,10 +37,10 @@ class AudioEngine(private val context: Context) {
                 name = "VOCAL",
                 gain = 1.12f,
                 pan = 0.0f,
-                hpfEnabled = true,
-                eqLowDb = -2.0f,
-                eqMidDb = 2.0f,
-                eqHighDb = 3.0f,
+                hpfEnabled = false,
+                eqLowDb = 0.0f,
+                eqMidDb = 0.0f,
+                eqHighDb = 0.0f,
                 gateThreshold = 0.012f,
                 compThresholdDb = -18.0f,
                 compRatio = 3.5f,
@@ -107,6 +107,10 @@ class AudioEngine(private val context: Context) {
     @Volatile var widenerWidth: Float = 1.25f
     @Volatile var harmonyMix: Float = 0.35f
     @Volatile var harmonyMode: Int = 0 // 0=+3rd, 1=-3rd, 2=+5th, 3=OCT+, 4=DUO
+    @Volatile var bufferMode: Int = 1  // 0=ULTRA, 1=LOW, 2=SAFE
+    @Volatile var estimatedLatencyMs: Int = 0
+        private set
+    val rtaLevels = FloatArray(7)
 
     // Live metering values read by UI thread
     @Volatile var outputPeakL: Float = 0.0f
@@ -252,8 +256,14 @@ class AudioEngine(private val context: Context) {
         )
         if (inMin <= 0 || outMin <= 0) return false
 
-        val inBufBytes = max(inMin, 2048) * 2
-        val outBufBytes = max(outMin, 4096) * 2
+        val (inBufBytes, outBufBytes, activeBlockSize) = when (bufferMode) {
+            0 -> Triple(max(inMin, 512), max(outMin, 1024), 128)        // ULTRA
+            1 -> Triple(max(inMin, 1024), max(outMin, 2048), 256)       // LOW
+            else -> Triple(max(inMin, 2048) * 2, max(outMin, 4096) * 2, 512) // SAFE
+        }
+        val inMs = (inBufBytes / 2f) * 1000f / sampleRate
+        val outMs = (outBufBytes / 4f) * 1000f / sampleRate
+        estimatedLatencyMs = (inMs + outMs).toInt()
 
         return try {
             val effectiveInput = buildBestAudioRecord(inBufBytes) ?: return false
@@ -297,7 +307,7 @@ class AudioEngine(private val context: Context) {
 
             worker = Thread({
                 Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
-                val blockSize = 256
+                val blockSize = activeBlockSize
                 val inSamples = ShortArray(blockSize)
                 val outStereo = ShortArray(blockSize * 2)
 
@@ -445,7 +455,19 @@ class AudioEngine(private val context: Context) {
                         outStereo[outIdx + 1] = (finalR * 32767f).toInt().toShort()
                     }
 
-                    channels[0].peakLevel = if (ch0Audible) max(ch0Peak, channels[0].peakLevel * 0.76f) else 0f
+                    val vLvl = if (ch0Audible) max(ch0Peak, channels[0].peakLevel * 0.76f) else 0f
+                    channels[0].peakLevel = vLvl
+                    if (ch0Audible && vLvl > 0.005f) {
+                        val bW = floatArrayOf(0.55f, 0.78f, 0.85f, 1.0f, 0.92f, 0.80f, 0.62f)
+                        val bG = floatArrayOf(ch0.eqSubDb, ch0.eqLowDb, ch0.eqLowMidDb, ch0.eqMidDb, ch0.eqUpperMidDb, ch0.eqPresenceDb, ch0.eqHighDb)
+                        for (b in 0..6) {
+                            val gainBoost = 10.0.pow((bG[b] * 0.025).toDouble()).toFloat()
+                            val target = (vLvl * bW[b] * gainBoost * 1.35f).coerceIn(0f, 1f)
+                            rtaLevels[b] = if (target > rtaLevels[b]) rtaLevels[b] * 0.35f + target * 0.65f else rtaLevels[b] * 0.80f + target * 0.20f
+                        }
+                    } else {
+                        for (b in 0..6) rtaLevels[b] = rtaLevels[b] * 0.72f
+                    }
                     outputPeakL = max(blockPeakL, outputPeakL * 0.75f)
                     outputPeakR = max(blockPeakR, outputPeakR * 0.75f)
                     compGainReductionDb = comp.lastGainReductionDb

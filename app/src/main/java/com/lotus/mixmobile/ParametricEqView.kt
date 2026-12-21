@@ -78,6 +78,15 @@ class ParametricEqView(
     private val readoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#d8effe"); textSize = 19f; isFakeBoldText = true; textAlign = Paint.Align.LEFT
     }
+    private val rtaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+    private val rtaBars = FloatArray(7)
+
+    fun setRtaLevels(levels: FloatArray) {
+        if (levels.size >= 7) {
+            for (i in 0..6) rtaBars[i] = levels[i].coerceIn(0f, 1f)
+            invalidate()
+        }
+    }
 
     private val curvePath = Path()
     private val fillPath = Path()
@@ -254,6 +263,20 @@ class ParametricEqView(
             "7-Band Pro EQ  •  $hpfTxt  •  Geser titik 1–7"
         }
         canvas.drawText(rTxt, padL, 23f, readoutPaint)
+
+        // Subtle live RTA spectrum glow bars behind the EQ curve
+        val chartH = h - padT - padB
+        for (i in 0 until bandCount) {
+            val lvl = rtaBars[i]
+            if (lvl > 0.02f) {
+                val cx = freqToX(getFreq(i), w)
+                val barW = ((w - padL - padR) / 14f).coerceIn(14f, 46f)
+                val barTop = (h - padB) - (lvl * chartH * 0.82f)
+                val c = nodeColors[i]
+                rtaPaint.color = Color.argb((42 + (lvl * 65f).toInt()).coerceIn(0, 115), Color.red(c), Color.green(c), Color.blue(c))
+                canvas.drawRoundRect(cx - barW * 0.5f, barTop, cx + barW * 0.5f, h - padB, 6f, 6f, rtaPaint)
+            }
+        }
 
         // Smooth filled EQ curve
         val steps = 110
