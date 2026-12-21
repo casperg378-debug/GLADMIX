@@ -670,9 +670,7 @@ class MainActivity : Activity() {
         val l = name.lowercase()
         when {
             l.contains("eq") -> ch.eqEnabled = enabled
-            l.contains("ping") -> ch.pingPongEnabled
-            l.contains("chorus") -> ch.chorusEnabled
-            l.contains("widen") -> ch.widenerEnabled = enabled
+            l.contains("ping") -> ch.pingPongEnabled = enabled
             l.contains("chorus") -> ch.chorusEnabled = enabled
             l.contains("widen") -> ch.widenerEnabled = enabled
             l.contains("delay") || l.contains("echo") -> ch.delayEnabled = enabled
@@ -691,6 +689,8 @@ class MainActivity : Activity() {
         return when {
             l.contains("eq") -> ch.eqEnabled
             l.contains("ping") -> ch.pingPongEnabled
+            l.contains("chorus") -> ch.chorusEnabled
+            l.contains("widen") -> ch.widenerEnabled
             l.contains("delay") || l.contains("echo") -> ch.delayEnabled
             l.contains("reverb") -> ch.reverbEnabled
             l.contains("clarity") || l.contains("air") -> ch.clarityEnabled
@@ -868,40 +868,6 @@ class MainActivity : Activity() {
                     else -> showVisualEqDialog(0)
                 }
             }.setNegativeButton("Tutup", null).show()
-    }
-
-    private fun showSendTargetPicker(key: String) {
-        val labels = arrayOf("REV — Reverb", "DLY — Delay / Echo", "HRM — Harmony", "MON — Monitor / Aux", "OFF — Nonaktif")
-        val codes = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
-        AlertDialog.Builder(this)
-            .setTitle("Pilih Tujuan FX / Send")
-            .setItems(labels) { _, which ->
-                sendTargets[key] = codes[which]
-                buildMixerStrips()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
-    }
-
-    private fun showAddChannelDialog() {
-        val opts = arrayOf("+ Channel Mic / Vocal Baru", "+ Channel FX Bus Baru")
-        AlertDialog.Builder(this)
-            .setTitle("ADD CHANNEL")
-            .setItems(opts) { _, which ->
-                if (which == 0) {
-                    val num = extraChannels.count { !it.isFx } + 2
-                    extraChannels.add(ExtraChannel(name = "VOCAL $num", isFx = false))
-                } else {
-                    val num = extraChannels.count { it.isFx } + 2
-                    extraChannels.add(ExtraChannel(
-                        name = "FX BUS $num", isFx = true,
-                        plugins = MutableList(6) { "" to false }
-                    ))
-                }
-                buildMixerStrips()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
     }
 
     private fun showVisualEqDialog(chIdx: Int, slotKey: String = "0_eq", currentName: String = "Pro EQ 7-Band") {
