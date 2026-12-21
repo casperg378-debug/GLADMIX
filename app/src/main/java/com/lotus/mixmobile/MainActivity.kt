@@ -14,6 +14,12 @@ import android.content.Context
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
+import android.media.AudioAttributes
+import android.media.AudioFormat
+import android.media.AudioTrack
+import android.speech.tts.TextToSpeech
+import java.util.Locale
+import android.media.audiofx.Visualizer
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -83,33 +89,131 @@ class MainActivity : Activity() {
     private var masterMeterR: VerticalMeterView? = null
     private var selectedChannel = 0
     private var audioDeviceCallback: AudioDeviceCallback? = null
+    private var musicVisualizer: Visualizer? = null
+    private var startupTts: TextToSpeech? = null
+    @Volatile private var rawMusicPeak = 0f
+    private var smoothMusicLevel = 0f
+    private var musicVizActive = false
+    private var fallbackPhase = 0f
     private var vocalInputLabel = "INSERT"
     private var vocalInputSub = "MIC / USB IN"
     private var musicInputLabel = "INSERT"
     private var musicInputSub = "YOUTUBE L/R"
     private var masterOutputLabel = "STEREO BUS"
-    private var masterOutputSub = "MAIN L / MAIN R" 
+    private var masterOutputSub = "MAIN L / MAIN R"
+    private data class ExtraChannel(
+        val name: String,
+        val isFx: Boolean,
+        var gain: Float = 1.0f,
+        var inputGainDb: Float = 0f,
+        var pan: Float = 0f,
+        var muted: Boolean = false,
+        var solo: Boolean = false,
+        var send1Target: String = "REV",
+        var send1Val: Int = 35,
+        var send2Target: String = "DLY",
+        var send2Val: Int = 20,
+        var inputLabel: String = "INSERT",
+        var plugins: MutableList<Pair<String, Boolean>> = mutableListOf("Noise Gate" to true, "Parametric EQ" to true, "Compressor" to true)
+    )
+    private val extraChannels = mutableListOf<ExtraChannel>()
+    private val sendTargets = mutableMapOf(
+        "0_0" to "REV", "0_1" to "DLY",
+        "1_0" to "MON", "1_1" to "REV",
+        "2_0" to "REV", "2_1" to "DLY", "2_2" to "HRM"
+    )
+    private val customPluginNames = mutableMapOf<String, String>() 
 
     private val uiHandler = Handler(Looper.getMainLooper())
+    private fun ensureMusicVisualizer() {
+        if (musicVisualizer != null) return
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) return
+        try {
+            val viz = Visualizer(0)
+            val range = Visualizer.getCaptureSizeRange()
+            viz.captureSize = range[0].coerceAtLeast(128)
+            viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
+                override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
+                    if (waveform == null || waveform.isEmpty()) return
+                    var sumSq = 0.0
+                    var peak = 0f
+                    for (b in waveform) {
+                        val s = ((b.toInt() and 0xFF) - 128) / 128f
+                        val a = kotlin.math.abs(s)
+                        if (a > peak) peak = a
+                        sumSq += (s * s)
+                    }
+                    val rms = kotlin.math.sqrt(sumSq / waveform.size).toFloat()
+                    rawMusicPeak = (rms * 1.9f + peak * 0.45f).coerceIn(0f, 1.0f)
+                    if (rawMusicPeak > 0.01f) musicVizActive = true
+                }
+                override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {}
+            }, Visualizer.getMaxCaptureRate() / 2, true, false)
+            viz.enabled = true
+            musicVisualizer = viz
+        } catch (_: Throwable) {
+            musicVisualizer = null
+            musicVizActive = false
+        }
+    }
+
+    private fun releaseMusicVisualizer() {
+        try {
+            musicVisualizer?.enabled = false
+            musicVisualizer?.release()
+        } catch (_: Throwable) {}
+        musicVisualizer = null
+        musicVizActive = false
+        rawMusicPeak = 0f
+    }
+
     private val meterRunnable = object : Runnable {
         override fun run() {
+            ensureMusicVisualizer()
+            val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+            val musicPlaying = am.isMusicActive
+            val ytActive = engine.getEffectiveYoutubeVolumePercent() > 0 && !engine.channels[1].muted
+
+            // Real RMS energy from Android Visualizer(0) when available, smooth fallback only if ROM blocks Visualizer while music plays
+            val targetMusicRaw = when {
+                !ytActive -> 0f
+                musicVizActive && rawMusicPeak > 0.015f -> rawMusicPeak
+                musicPlaying -> {
+                    fallbackPhase += 0.36f
+                    val beat = (kotlin.math.sin(fallbackPhase) * 0.5f + 0.5f) * 0.42f +
+                        (kotlin.math.sin(fallbackPhase * 2.3f) * 0.5f + 0.5f) * 0.25f + 0.14f
+                    beat.coerceIn(0f, 0.85f)
+                }
+                else -> 0f
+            }
+            val scaledMusic = (targetMusicRaw * engine.channels[1].gain).coerceIn(0f, 1.0f)
+            smoothMusicLevel = if (scaledMusic > smoothMusicLevel) {
+                smoothMusicLevel * 0.35f + scaledMusic * 0.65f // fast attack
+            } else {
+                smoothMusicLevel * 0.72f + scaledMusic * 0.28f // smooth decay
+            }
+
             if (engine.isRunning) {
-                val pL = engine.outputPeakL
-                val pR = engine.outputPeakR
-                channelMeters.getOrNull(0)?.updateLevel(engine.channels[0].peakLevel)
-                channelMeters.getOrNull(1)?.updateLevel(if (engine.getEffectiveYoutubeVolumePercent() > 0) 0.42f * engine.channels[1].gain else 0f)
-                channelMeters.getOrNull(2)?.updateLevel(if (!engine.channels[2].muted) engine.channels[0].peakLevel * 0.6f * engine.channels[2].gain else 0f)
-                masterMeterL?.updateLevel(pL)
-                masterMeterR?.updateLevel(pR)
+                val vocalPeak = engine.channels[0].peakLevel
+                val mL = kotlin.math.max(engine.outputPeakL, smoothMusicLevel * engine.masterGainL).coerceIn(0f, 1f)
+                val mR = kotlin.math.max(engine.outputPeakR, smoothMusicLevel * engine.masterGainR).coerceIn(0f, 1f)
+                channelMeters.getOrNull(0)?.updateLevel(vocalPeak)
+                channelMeters.getOrNull(1)?.updateLevel(smoothMusicLevel)
+                channelMeters.getOrNull(2)?.updateLevel(if (!engine.channels[2].muted) vocalPeak * 0.6f * engine.channels[2].gain else 0f)
+                masterMeterL?.updateLevel(mL)
+                masterMeterR?.updateLevel(mR)
 
                 val gateClosed = engine.vocalGateClosed
                 gateBadge.text = if (gateClosed) "GATE: MUTE" else "GATE: OPEN"
                 gateBadge.setTextColor(if (gateClosed) amberColor else emeraldColor)
                 gateBadge.background = cardBg(slotBg, if (gateClosed) amberColor else emeraldColor, 6, 1)
             } else {
-                channelMeters.forEach { it.updateLevel(0f) }
-                masterMeterL?.updateLevel(0f)
-                masterMeterR?.updateLevel(0f)
+                // Keep MUSIC ST & MAIN OUT LED meters alive when YouTube music plays in STANDBY
+                channelMeters.getOrNull(0)?.updateLevel(0f)
+                channelMeters.getOrNull(1)?.updateLevel(smoothMusicLevel)
+                channelMeters.getOrNull(2)?.updateLevel(0f)
+                masterMeterL?.updateLevel((smoothMusicLevel * engine.masterGainL).coerceIn(0f, 1f))
+                masterMeterR?.updateLevel((smoothMusicLevel * engine.masterGainR).coerceIn(0f, 1f))
                 gateBadge.text = "GATE: —"
                 gateBadge.setTextColor(mutedText)
                 gateBadge.background = cardBg(slotBg, borderColor, 6, 1)
@@ -118,7 +222,7 @@ class MainActivity : Activity() {
             if (ytVol != lastSentYtVolume) {
                 pushYoutubeVolume(ytVol)
             }
-            uiHandler.postDelayed(this, 60L)
+            uiHandler.postDelayed(this, 50L)
         }
     }
 
@@ -149,6 +253,7 @@ class MainActivity : Activity() {
         engine = AudioEngine(this)
         presetManager = PresetManager(this)
         setContentView(buildRoot())
+        loadMixerState()
         buildMixerStrips()
         buildFxTab()
         buildMusicEqRow()
@@ -203,6 +308,8 @@ class MainActivity : Activity() {
         engine.stop()
         try { MixerService.stop(this) } catch (_: Exception) {}
         try { ytWebView.destroy() } catch (_: Exception) {}
+        releaseMusicVisualizer()
+        try { startupTts?.stop(); startupTts?.shutdown() } catch (_: Throwable) {}; startupTts = null
         audioDeviceCallback?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }
         super.onDestroy()
     }
@@ -276,13 +383,28 @@ class MainActivity : Activity() {
             setPadding(dp(7), dp(4), dp(7), dp(4))
         }
         topbar.addView(gateBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-            rightMargin = dp(6)
+            rightMargin = dp(5)
+        })
+        val saveTopBtn = Button(this).apply {
+            text = "SAVE"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false; minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(9), dp(7), dp(9), dp(7))
+            setTextColor(emeraldColor)
+            background = cardBg(slotBg, emeraldColor, 7, 1)
+            setOnClickListener { saveMixerState(showToast = true) }
+        }
+        topbar.addView(saveTopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = dp(5)
         })
 
         engineBtn = Button(this).apply {
             text = "MULAI"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
+            includeFontPadding = false; minHeight = 0; minimumHeight = 0
+            setPadding(dp(14), dp(8), dp(14), dp(8))
             setTextColor(Color.parseColor("#0a1724"))
             background = cardBg(accentColor, Color.parseColor("#7ec9f5"), 8, 1)
             setPadding(dp(14), dp(6), dp(14), dp(6))
@@ -468,18 +590,19 @@ class MainActivity : Activity() {
             setOnClickListener { onClick() }
         }
 
-    private fun makeSendBar(label: String, initial: Int, onChange: (Int) -> Unit): LinearLayout =
+    private fun makeSendBar(label: String, initial: Int, onLabelClick: (() -> Unit)? = null, onChange: (Int) -> Unit): LinearLayout =
         LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             background = cardBg(slotBg, Color.parseColor("#2b3e52"), 4, 1)
             setPadding(dp(4), dp(2), dp(4), dp(2))
             addView(TextView(this@MainActivity).apply {
-                text = label
-                textSize = 7.5f
+                text = if (onLabelClick != null) "$label▾" else label
+                textSize = 7.2f
                 typeface = Typeface.DEFAULT_BOLD
-                setTextColor(mutedText)
-                layoutParams = LinearLayout.LayoutParams(dp(28), LinearLayout.LayoutParams.WRAP_CONTENT)
+                setTextColor(if (onLabelClick != null) cyanColor else mutedText)
+                layoutParams = LinearLayout.LayoutParams(dp(34), LinearLayout.LayoutParams.WRAP_CONTENT)
+                if (onLabelClick != null) setOnClickListener { onLabelClick() }
             })
             addView(SeekBar(this@MainActivity).apply {
                 max = 100
@@ -502,6 +625,130 @@ class MainActivity : Activity() {
         AudioDeviceInfo.TYPE_BUILTIN_MIC -> "MIC HP"
         AudioDeviceInfo.TYPE_LINE_ANALOG, AudioDeviceInfo.TYPE_LINE_DIGITAL -> "LINE"
         else -> "IN"
+    }
+
+    private fun showPluginSlotDialog(chIdx: Int, slotKey: String, currentName: String, isOn: Boolean, toggleAction: () -> Unit) {
+        val opts = mutableListOf(
+            if (isOn) "Bypass (Matikan) $currentName" else "Aktifkan $currentName"
+        )
+        val hasVisualEq = currentName.contains("EQ", ignoreCase = true)
+        if (hasVisualEq) opts.add("Buka Visual Parametric EQ (Curve)")
+        opts.add("Ganti Plugin di Slot Ini...")
+        opts.add("Buka Pengaturan DSP / FX")
+        AlertDialog.Builder(this)
+            .setTitle("PLUGIN • $currentName")
+            .setItems(opts.toTypedArray()) { _, which ->
+                var cursor = 0
+                if (which == cursor++) {
+                    toggleAction()
+                    buildMixerStrips()
+                } else if (hasVisualEq && which == cursor++) {
+                    showVisualEqDialog(chIdx)
+                } else if (which == cursor++) {
+                    val catalog = arrayOf("Noise Gate", "HPF 85Hz", "Parametric EQ", "De-Esser", "Compressor", "Harmony", "Reverb", "Delay/Echo", "Low Cut", "Kosong")
+                    AlertDialog.Builder(this)
+                        .setTitle("Pilih Plugin Baru")
+                        .setItems(catalog) { _, cIdx ->
+                            customPluginNames[slotKey] = catalog[cIdx]
+                            buildMixerStrips()
+                            if (catalog[cIdx].contains("EQ")) showVisualEqDialog(chIdx)
+                        }.setNegativeButton("Batal", null).show()
+                } else {
+                    switchTab(1)
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun showExtraPluginDialog(eIdx: Int, pIdx: Int) {
+        val ec = extraChannels.getOrNull(eIdx) ?: return
+        val (pName, pOn) = ec.plugins[pIdx]
+        val opts = mutableListOf(if (pOn) "Bypass $pName" else "Aktifkan $pName", "Ganti Plugin di Slot Ini...")
+        if (pName.contains("EQ", ignoreCase = true)) opts.add("Buka Visual Parametric EQ (Curve)")
+        AlertDialog.Builder(this).setTitle("PLUGIN • $pName")
+            .setItems(opts.toTypedArray()) { _, w ->
+                when (w) {
+                    0 -> { ec.plugins[pIdx] = pName to !pOn; buildMixerStrips() }
+                    1 -> {
+                        val catalog = arrayOf("Noise Gate", "HPF 85Hz", "Parametric EQ", "De-Esser", "Compressor", "Harmony", "Reverb", "Delay/Echo")
+                        AlertDialog.Builder(this).setTitle("Pilih Plugin").setItems(catalog) { _, c ->
+                            ec.plugins[pIdx] = catalog[c] to true; buildMixerStrips()
+                        }.show()
+                    }
+                    else -> showVisualEqDialog(0)
+                }
+            }.setNegativeButton("Tutup", null).show()
+    }
+
+    private fun showSendTargetPicker(key: String) {
+        val labels = arrayOf("REV — Reverb", "DLY — Delay / Echo", "HRM — Harmony", "MON — Monitor / Aux", "OFF — Nonaktif")
+        val codes = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Tujuan FX / Send")
+            .setItems(labels) { _, which ->
+                sendTargets[key] = codes[which]
+                buildMixerStrips()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showAddChannelDialog() {
+        val opts = arrayOf("+ Channel Mic / Vocal Baru", "+ Channel FX Bus Baru")
+        AlertDialog.Builder(this)
+            .setTitle("ADD CHANNEL")
+            .setItems(opts) { _, which ->
+                if (which == 0) {
+                    val num = extraChannels.count { !it.isFx } + 2
+                    extraChannels.add(ExtraChannel(name = "VOCAL $num", isFx = false))
+                } else {
+                    val num = extraChannels.count { it.isFx } + 2
+                    extraChannels.add(ExtraChannel(
+                        name = "FX BUS $num", isFx = true,
+                        plugins = mutableListOf("Reverb" to true, "Delay/Echo" to true, "Harmony" to false)
+                    ))
+                }
+                buildMixerStrips()
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showVisualEqDialog(chIdx: Int) {
+        val safeIdx = chIdx.coerceIn(0, engine.channels.size - 1)
+        val ch = engine.channels[safeIdx]
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            setBackgroundColor(Color.parseColor("#131d28"))
+        }
+        val eqView = ParametricEqView(
+            this,
+            hpfEnabled = ch.hpfEnabled,
+            lowDb = ch.eqLowDb,
+            midDb = ch.eqMidDb,
+            highDb = ch.eqHighDb
+        ) { l, m, h ->
+            ch.eqLowDb = l; ch.eqMidDb = m; ch.eqHighDb = h
+            engine.syncFilters(safeIdx)
+        }
+        box.addView(eqView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(220)))
+        val hint = TextView(this).apply {
+            text = "Geser titik 1 (LOW), 2 (MID), dan 3 (HIGH) untuk membentuk kurva EQ secara langsung."
+            textSize = 10.5f; setTextColor(mutedText); setPadding(0, dp(8), 0, 0)
+        }
+        box.addView(hint)
+        AlertDialog.Builder(this)
+            .setTitle("Visual Parametric EQ — ${ch.name}")
+            .setView(box)
+            .setNeutralButton("Reset Flat") { _, _ ->
+                ch.eqLowDb = 0f; ch.eqMidDb = 0f; ch.eqHighDb = 0f
+                engine.syncFilters(safeIdx)
+                Toast.makeText(this, "EQ di-reset ke FLAT", Toast.LENGTH_SHORT).show()
+            }
+            .setPositiveButton("Selesai") { _, _ -> buildMixerStrips() }
+            .show()
     }
 
     private fun formatOutputTypeTag(type: Int): String = when (type) {
@@ -682,27 +929,30 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(5), dp(3), dp(5), dp(4))
             }
-            s2.addView(makeSecTag("INSERTS"))
-            val addSlot = { lbl: String, on: Boolean, col: Int, act: () -> Unit ->
-                s2.addView(makeSlotBtn(lbl, on, col) { act(); buildMixerStrips() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
+            s2.addView(makeSecTag("PLUGIN"))
+            val addSlot = { slotKey: String, defaultLbl: String, on: Boolean, col: Int, act: () -> Unit ->
+                val shownLbl = customPluginNames[slotKey] ?: defaultLbl
+                s2.addView(makeSlotBtn(shownLbl, on, col) {
+                    showPluginSlotDialog(idx, slotKey, shownLbl, on, act)
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
             }
             when (idx) {
                 0 -> {
-                    addSlot("Noise Gate", ch.gateEnabled, emeraldColor) { ch.gateEnabled = !ch.gateEnabled }
-                    addSlot("HPF 85Hz", ch.hpfEnabled, accentColor) { ch.hpfEnabled = !ch.hpfEnabled; engine.syncFilters(0) }
-                    addSlot("3-Band EQ", ch.eqEnabled, cyanColor) { ch.eqEnabled = !ch.eqEnabled }
-                    addSlot("De-Esser", ch.deEsserEnabled, cyanColor) { ch.deEsserEnabled = !ch.deEsserEnabled }
-                    addSlot("Compressor", ch.compEnabled, amberColor) { ch.compEnabled = !ch.compEnabled }
-                    addSlot("Harmony", ch.harmonyEnabled, indigoColor) { ch.harmonyEnabled = !ch.harmonyEnabled }
+                    addSlot("0_gate", "Noise Gate", ch.gateEnabled, emeraldColor) { ch.gateEnabled = !ch.gateEnabled }
+                    addSlot("0_hpf", "HPF 85Hz", ch.hpfEnabled, accentColor) { ch.hpfEnabled = !ch.hpfEnabled; engine.syncFilters(0) }
+                    addSlot("0_eq", "Parametric EQ", ch.eqEnabled, cyanColor) { ch.eqEnabled = !ch.eqEnabled }
+                    addSlot("0_deess", "De-Esser", ch.deEsserEnabled, cyanColor) { ch.deEsserEnabled = !ch.deEsserEnabled }
+                    addSlot("0_comp", "Compressor", ch.compEnabled, amberColor) { ch.compEnabled = !ch.compEnabled }
+                    addSlot("0_hrm", "Harmony", ch.harmonyEnabled, indigoColor) { ch.harmonyEnabled = !ch.harmonyEnabled }
                 }
                 1 -> {
-                    addSlot("EQ Musik", ch.eqEnabled, emeraldColor) { ch.eqEnabled = !ch.eqEnabled }
-                    addSlot("Low Cut", ch.hpfEnabled, cyanColor) { ch.hpfEnabled = !ch.hpfEnabled }
+                    addSlot("1_eq", "Parametric EQ", ch.eqEnabled, emeraldColor) { ch.eqEnabled = !ch.eqEnabled }
+                    addSlot("1_hpf", "Low Cut", ch.hpfEnabled, cyanColor) { ch.hpfEnabled = !ch.hpfEnabled }
                 }
                 else -> {
-                    addSlot("Reverb", ch.reverbEnabled, emeraldColor) { ch.reverbEnabled = !ch.reverbEnabled }
-                    addSlot("Delay/Echo", ch.delayEnabled, amberColor) { ch.delayEnabled = !ch.delayEnabled }
-                    addSlot("Harmony", ch.harmonyEnabled, indigoColor) { ch.harmonyEnabled = !ch.harmonyEnabled }
+                    addSlot("2_rev", "Reverb", ch.reverbEnabled, emeraldColor) { ch.reverbEnabled = !ch.reverbEnabled }
+                    addSlot("2_dly", "Delay/Echo", ch.delayEnabled, amberColor) { ch.delayEnabled = !ch.delayEnabled }
+                    addSlot("2_hrm", "Harmony", ch.harmonyEnabled, indigoColor) { ch.harmonyEnabled = !ch.harmonyEnabled }
                 }
             }
             strip.addView(s2)
@@ -714,12 +964,12 @@ class MainActivity : Activity() {
             }
             s3.addView(makeSecTag(if (idx == 2) "FX LEVEL" else "SENDS"))
             if (idx == 2) {
-                s3.addView(makeSendBar("REV", (ch.reverbSend * 100).roundToInt()) { ch.reverbSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar("DLY", (ch.echoSend * 100).roundToInt()) { ch.echoSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar("HRM", (ch.harmonySend * 100).roundToInt()) { ch.harmonySend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+                s3.addView(makeSendBar(sendTargets["2_0"] ?: "REV", (ch.reverbSend * 100).roundToInt(), { showSendTargetPicker("2_0") }) { ch.reverbSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
+                s3.addView(makeSendBar(sendTargets["2_1"] ?: "DLY", (ch.echoSend * 100).roundToInt(), { showSendTargetPicker("2_1") }) { ch.echoSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
+                s3.addView(makeSendBar(sendTargets["2_2"] ?: "HRM", (ch.harmonySend * 100).roundToInt(), { showSendTargetPicker("2_2") }) { ch.harmonySend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
             } else {
-                s3.addView(makeSendBar("AUX1", (ch.aux1Send * 100).roundToInt()) { ch.aux1Send = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar("AUX2", (ch.aux2FxSend * 100).roundToInt()) { ch.aux2FxSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+                s3.addView(makeSendBar(sendTargets["${idx}_0"] ?: "AUX1", (ch.aux1Send * 100).roundToInt(), { showSendTargetPicker("${idx}_0") }) { ch.aux1Send = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
+                s3.addView(makeSendBar(sendTargets["${idx}_1"] ?: "AUX2", (ch.aux2FxSend * 100).roundToInt(), { showSendTargetPicker("${idx}_1") }) { ch.aux2FxSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
             }
             strip.addView(s3)
 
@@ -749,18 +999,20 @@ class MainActivity : Activity() {
             }
             val mBtn = Button(this).apply {
                 text = "M"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD
+                includeFontPadding = false; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
                 setTextColor(if (ch.muted) Color.WHITE else mutedText)
                 background = cardBg(if (ch.muted) redColor else Color.parseColor("#273748"), if (ch.muted) redColor else borderColor, 5, 1)
                 setOnClickListener { ch.muted = !ch.muted; buildMixerStrips(); pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent()) }
             }
             val sBtn = Button(this).apply {
                 text = "S"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD
+                includeFontPadding = false; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
                 setTextColor(if (ch.solo) Color.WHITE else mutedText)
                 background = cardBg(if (ch.solo) blueColor else Color.parseColor("#273748"), if (ch.solo) blueColor else borderColor, 5, 1)
                 setOnClickListener { ch.solo = !ch.solo; buildMixerStrips(); pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent()) }
             }
-            ms.addView(mBtn, LinearLayout.LayoutParams(0, dp(28), 1f).apply { rightMargin = dp(4) })
-            ms.addView(sBtn, LinearLayout.LayoutParams(0, dp(28), 1f))
+            ms.addView(mBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { rightMargin = dp(4) })
+            ms.addView(sBtn, LinearLayout.LayoutParams(0, dp(30), 1f))
             strip.addView(ms)
 
             // 6. BOTTOM COLOR NAMEPLATE
@@ -781,6 +1033,113 @@ class MainActivity : Activity() {
 
             mixerContainer.addView(strip, LinearLayout.LayoutParams(dp(122), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(8) })
         }
+
+        // Render user-added custom MIC / FX channels
+        extraChannels.forEachIndexed { eIdx, ec ->
+            val accent = if (ec.isFx) indigoColor else accentColor
+            val npColor = if (ec.isFx) npFx else npVocal
+            val estrip = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                background = cardBg(stripColor, borderColor, 10, 1)
+            }
+            val es1 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), dp(5), dp(5), dp(5)) }
+            es1.addView(makeSecTag(if (ec.isFx) "FX BUS" else "INPUT"))
+            es1.addView(TextView(this).apply {
+                text = if (ec.isFx) "FX RETURN" else "${ec.inputLabel} ▾"
+                textSize = 8.2f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor); gravity = Gravity.CENTER
+                background = cardBg(slotBg, borderColor, 5, 1); setPadding(dp(4), dp(4), dp(4), dp(4))
+                if (!ec.isFx) setOnClickListener {
+                    val inputs = try { engine.getAvailableInputDevices() } catch (_: Throwable) { emptyList() }
+                    val labels = mutableListOf("INSERT (Auto)")
+                    inputs.forEach { d ->
+                        val t = formatInputTypeTag(d.type)
+                        val n = d.productName?.toString()?.trim().takeUnless { it.isNullOrEmpty() } ?: "Audio Input"
+                        labels.add("$t • $n")
+                    }
+                    AlertDialog.Builder(this@MainActivity).setTitle("Input ${ec.name}")
+                        .setItems(labels.toTypedArray()) { _, w ->
+                            ec.inputLabel = if (w == 0) "INSERT" else labels[w].take(12).uppercase()
+                            buildMixerStrips()
+                        }.setNegativeButton("Tutup", null).show()
+                }
+            })
+            val ekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) }
+            ekRow.addView(RotaryKnobView(this, "GAIN", -12f, 18f, ec.inputGainDb, true, amberColor, { v -> val r = v.roundToInt(); if (r > 0) "+$r" else "$r" }) { v, _ -> ec.inputGainDb = v }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            ekRow.addView(RotaryKnobView(this, "PAN", -100f, 100f, ec.pan * 100f, true, accent, { v -> val r = v.roundToInt(); when { r == 0 -> "C"; r < 0 -> "L${-r}"; else -> "R$r" } }) { v, _ -> ec.pan = v / 100f }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            es1.addView(ekRow)
+            estrip.addView(es1)
+
+            val es2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), dp(3), dp(5), dp(4)) }
+            es2.addView(makeSecTag("PLUGIN"))
+            ec.plugins.forEachIndexed { pIdx, (pName, pOn) ->
+                es2.addView(makeSlotBtn(pName, pOn, accent) {
+                    showExtraPluginDialog(eIdx, pIdx)
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
+            }
+            estrip.addView(es2)
+
+            val es3 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), dp(2), dp(5), dp(4)) }
+            es3.addView(makeSecTag("SENDS"))
+            es3.addView(makeSendBar(ec.send1Target, ec.send1Val, {
+                val opts = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
+                AlertDialog.Builder(this@MainActivity).setTitle("Target Send 1").setItems(opts) { _, w -> ec.send1Target = opts[w]; buildMixerStrips() }.show()
+            }) { ec.send1Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
+            es3.addView(makeSendBar(ec.send2Target, ec.send2Val, {
+                val opts = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
+                AlertDialog.Builder(this@MainActivity).setTitle("Target Send 2").setItems(opts) { _, w -> ec.send2Target = opts[w]; buildMixerStrips() }.show()
+            }) { ec.send2Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+            estrip.addView(es3)
+
+            estrip.addView(View(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+            val efz = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(dp(6), dp(4), dp(6), dp(4)) }
+            efz.addView(VerticalFaderView(this, 0f, 160f, ec.gain * 100f, accent, { v -> formatDb(v / 100f) }) { v, _ -> ec.gain = v / 100f }, LinearLayout.LayoutParams(dp(54), dp(176)))
+            val emeter = VerticalMeterView(this); efz.addView(emeter, LinearLayout.LayoutParams(dp(12), dp(164)).apply { leftMargin = dp(6) })
+            estrip.addView(efz)
+
+            val ems = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(6), 0, dp(6), dp(6)) }
+            ems.addView(Button(this).apply {
+                text = "M"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; includeFontPadding = false; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+                setTextColor(if (ec.muted) Color.WHITE else mutedText)
+                background = cardBg(if (ec.muted) redColor else Color.parseColor("#273748"), if (ec.muted) redColor else borderColor, 5, 1)
+                setOnClickListener { ec.muted = !ec.muted; buildMixerStrips() }
+            }, LinearLayout.LayoutParams(0, dp(30), 1f).apply { rightMargin = dp(4) })
+            ems.addView(Button(this).apply {
+                text = "S"; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; includeFontPadding = false; minHeight = 0; minimumHeight = 0; setPadding(0, 0, 0, 0)
+                setTextColor(if (ec.solo) Color.WHITE else mutedText)
+                background = cardBg(if (ec.solo) blueColor else Color.parseColor("#273748"), if (ec.solo) blueColor else borderColor, 5, 1)
+                setOnClickListener { ec.solo = !ec.solo; buildMixerStrips() }
+            }, LinearLayout.LayoutParams(0, dp(30), 1f))
+            estrip.addView(ems)
+
+            val enp = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
+                background = cardBg(npColor, npColor, 8, 0); setPadding(dp(4), dp(8), dp(4), dp(8))
+                setOnLongClickListener {
+                    AlertDialog.Builder(this@MainActivity).setTitle("Hapus ${ec.name}?")
+                        .setPositiveButton("Hapus") { _, _ -> extraChannels.removeAt(eIdx); buildMixerStrips() }
+                        .setNegativeButton("Batal", null).show()
+                    true
+                }
+            }
+            enp.addView(TextView(this).apply { text = ec.name; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER })
+            enp.addView(TextView(this).apply { text = "TAHAN: HAPUS"; textSize = 6.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#e0f2fe")); gravity = Gravity.CENTER })
+            estrip.addView(enp)
+            mixerContainer.addView(estrip, LinearLayout.LayoutParams(dp(122), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(8) })
+        }
+
+        // Compact ADD CHANNEL strip
+        val addStrip = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            background = cardBg(Color.parseColor("#162330"), Color.parseColor("#355270"), 10, 1)
+            setPadding(dp(4), dp(12), dp(4), dp(12))
+            setOnClickListener { showAddChannelDialog() }
+        }
+        addStrip.addView(TextView(this).apply { text = "+"; textSize = 26f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor); gravity = Gravity.CENTER })
+        addStrip.addView(TextView(this).apply { text = "ADD
+CHANNEL"; textSize = 8f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText); gravity = Gravity.CENTER })
+        mixerContainer.addView(addStrip, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(8) })
 
         // ==================== MASTER STRIP (DUAL MAIN L / MAIN R) ====================
         val mst = LinearLayout(this).apply {
@@ -1145,6 +1504,7 @@ class MainActivity : Activity() {
     private fun playSplash(autoHide: Boolean) {
         splashOverlay.visibility = View.VISIBLE
         splashOverlay.alpha = 1f
+        playFuturisticStartupSound()
         splashEmblem.startAnimation(AnimationSet(true).apply {
             addAnimation(ScaleAnimation(0.8f, 1f, 0.8f, 1f, ScaleAnimation.RELATIVE_TO_SELF, 0.5f, ScaleAnimation.RELATIVE_TO_SELF, 0.5f).apply { duration = 550 })
             addAnimation(AlphaAnimation(0f, 1f).apply { duration = 450 })
@@ -1230,6 +1590,175 @@ class MainActivity : Activity() {
                 }
             }
             .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun playFuturisticStartupSound() {
+        // 1. Synthesize futuristic rising harmonic sweep + shimmer chord in background thread
+        Thread {
+            try {
+                val sr = 44100
+                val durSec = 0.85
+                val samples = (sr * durSec).toInt()
+                val pcm = ShortArray(samples)
+                var phase1 = 0.0
+                var phase2 = 0.0
+                for (i in 0 until samples) {
+                    val t = i.toDouble() / sr
+                    val env = kotlin.math.sin(Math.PI * (i.toDouble() / samples)).coerceIn(0.0, 1.0)
+                    val f1 = 220.0 + 780.0 * (t / durSec) * (t / durSec) // sweeping rising synth
+                    val f2 = 440.0 + 440.0 * (t / durSec)                 // harmonic shimmer
+                    phase1 += 2.0 * Math.PI * f1 / sr
+                    phase2 += 2.0 * Math.PI * f2 / sr
+                    val s = (kotlin.math.sin(phase1) * 0.42 + kotlin.math.sin(phase2) * 0.28 +
+                        kotlin.math.sin(phase2 * 1.5) * 0.14) * env * 0.55
+                    pcm[i] = (s * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                }
+                val track = AudioTrack.Builder()
+                    .setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_MEDIA)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    .setAudioFormat(
+                        AudioFormat.Builder()
+                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                            .setSampleRate(sr)
+                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                            .build()
+                    )
+                    .setBufferSizeInBytes(pcm.size * 2)
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                track.write(pcm, 0, pcm.size)
+                track.play()
+                Thread.sleep(920L)
+                track.stop()
+                track.release()
+            } catch (_: Throwable) {}
+        }.start()
+
+        // 2. Voice announcement: "GLADMIX MOBILE"
+        uiHandler.postDelayed({
+            try {
+                if (startupTts == null) {
+                    startupTts = TextToSpeech(this) { status ->
+                        if (status == TextToSpeech.SUCCESS) {
+                            try {
+                                startupTts?.language = Locale.US
+                                startupTts?.setPitch(0.92f)
+                                startupTts?.setSpeechRate(0.94f)
+                                startupTts?.speak("Gladmix Mobile", TextToSpeech.QUEUE_FLUSH, null, "gladmix_intro")
+                            } catch (_: Throwable) {}
+                        }
+                    }
+                } else {
+                    startupTts?.speak("Gladmix Mobile", TextToSpeech.QUEUE_FLUSH, null, "gladmix_intro")
+                }
+            } catch (_: Throwable) {}
+        }, 320L)
+    }
+
+    private fun saveMixerState(showToast: Boolean) {
+        val prefs = getSharedPreferences("gladmix_autosave", Context.MODE_PRIVATE).edit()
+        engine.channels.forEachIndexed { idx, ch ->
+            prefs.putFloat("ch_${idx}_gain", ch.gain)
+            prefs.putFloat("ch_${idx}_ingain", ch.inputGainDb)
+            prefs.putFloat("ch_${idx}_pan", ch.pan)
+            prefs.putBoolean("ch_${idx}_mute", ch.muted)
+            prefs.putBoolean("ch_${idx}_solo", ch.solo)
+            prefs.putFloat("ch_${idx}_aux1", ch.aux1Send)
+            prefs.putFloat("ch_${idx}_aux2", ch.aux2FxSend)
+            prefs.putFloat("ch_${idx}_eqL", ch.eqLowDb)
+            prefs.putFloat("ch_${idx}_eqM", ch.eqMidDb)
+            prefs.putFloat("ch_${idx}_eqH", ch.eqHighDb)
+            prefs.putBoolean("ch_${idx}_gateEn", ch.gateEnabled)
+            prefs.putBoolean("ch_${idx}_hpfEn", ch.hpfEnabled)
+            prefs.putBoolean("ch_${idx}_eqEn", ch.eqEnabled)
+            prefs.putBoolean("ch_${idx}_deEssEn", ch.deEsserEnabled)
+            prefs.putBoolean("ch_${idx}_compEn", ch.compEnabled)
+            prefs.putBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
+            prefs.putBoolean("ch_${idx}_revEn", ch.reverbEnabled)
+            prefs.putBoolean("ch_${idx}_dlyEn", ch.delayEnabled)
+        }
+        prefs.putFloat("m_gainL", engine.masterGainL)
+        prefs.putFloat("m_gainR", engine.masterGainR)
+        prefs.putFloat("m_revMix", engine.reverbMix)
+        prefs.putFloat("m_dlyMix", engine.echoMix)
+        prefs.putInt("m_hrmMode", engine.harmonyMode)
+        prefs.putString("lbl_vocal", vocalInputLabel)
+        prefs.putString("lbl_music", musicInputLabel)
+        prefs.putString("lbl_out", masterOutputLabel)
+        prefs.putString("active_preset", activePresetName)
+        sendTargets.forEach { (k, v) -> prefs.putString("st_$k", v) }
+        customPluginNames.forEach { (k, v) -> prefs.putString("cp_$k", v) }
+        prefs.apply()
+        if (showToast) {
+            Toast.makeText(this, "Setting mixer tersimpan!", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun loadMixerState() {
+        val p = getSharedPreferences("gladmix_autosave", Context.MODE_PRIVATE)
+        if (!p.contains("m_gainL")) return
+        engine.channels.forEachIndexed { idx, ch ->
+            ch.gain = p.getFloat("ch_${idx}_gain", ch.gain)
+            ch.inputGainDb = p.getFloat("ch_${idx}_ingain", ch.inputGainDb)
+            ch.pan = p.getFloat("ch_${idx}_pan", ch.pan)
+            ch.muted = p.getBoolean("ch_${idx}_mute", ch.muted)
+            ch.solo = p.getBoolean("ch_${idx}_solo", ch.solo)
+            ch.aux1Send = p.getFloat("ch_${idx}_aux1", ch.aux1Send)
+            ch.aux2FxSend = p.getFloat("ch_${idx}_aux2", ch.aux2FxSend)
+            ch.eqLowDb = p.getFloat("ch_${idx}_eqL", ch.eqLowDb)
+            ch.eqMidDb = p.getFloat("ch_${idx}_eqM", ch.eqMidDb)
+            ch.eqHighDb = p.getFloat("ch_${idx}_eqH", ch.eqHighDb)
+            ch.gateEnabled = p.getBoolean("ch_${idx}_gateEn", ch.gateEnabled)
+            ch.hpfEnabled = p.getBoolean("ch_${idx}_hpfEn", ch.hpfEnabled)
+            ch.eqEnabled = p.getBoolean("ch_${idx}_eqEn", ch.eqEnabled)
+            ch.deEsserEnabled = p.getBoolean("ch_${idx}_deEssEn", ch.deEsserEnabled)
+            ch.compEnabled = p.getBoolean("ch_${idx}_compEn", ch.compEnabled)
+            ch.harmonyEnabled = p.getBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
+            ch.reverbEnabled = p.getBoolean("ch_${idx}_revEn", ch.reverbEnabled)
+            ch.delayEnabled = p.getBoolean("ch_${idx}_dlyEn", ch.delayEnabled)
+            engine.syncFilters(idx)
+        }
+        engine.masterGainL = p.getFloat("m_gainL", engine.masterGainL)
+        engine.masterGainR = p.getFloat("m_gainR", engine.masterGainR)
+        engine.reverbMix = p.getFloat("m_revMix", engine.reverbMix)
+        engine.echoMix = p.getFloat("m_dlyMix", engine.echoMix)
+        engine.harmonyMode = p.getInt("m_hrmMode", engine.harmonyMode)
+        vocalInputLabel = p.getString("lbl_vocal", vocalInputLabel) ?: "INSERT"
+        musicInputLabel = p.getString("lbl_music", musicInputLabel) ?: "INSERT"
+        masterOutputLabel = p.getString("lbl_out", masterOutputLabel) ?: "STEREO BUS"
+        activePresetName = p.getString("active_preset", activePresetName) ?: activePresetName
+        sendTargets.keys.toList().forEach { k ->
+            p.getString("st_$k", null)?.let { sendTargets[k] = it }
+        }
+        p.all.forEach { (k, v) ->
+            if (k.startsWith("cp_") && v is String) {
+                customPluginNames[k.removePrefix("cp_")] = v
+            }
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        AlertDialog.Builder(this)
+            .setTitle("Tutup GLADMIX?")
+            .setMessage("Pilih CLOSE untuk keluar, STAY untuk tetap di mixer, atau SAVE untuk menyimpan pengaturan terlebih dahulu.")
+            .setPositiveButton("CLOSE") { _, _ ->
+                if (engine.isRunning) {
+                    engine.stop()
+                    stopService(android.content.Intent(this, MixerService::class.java))
+                }
+                finish()
+            }
+            .setNegativeButton("STAY") { dialog, _ -> dialog.dismiss() }
+            .setNeutralButton("SAVE") { _, _ ->
+                saveMixerState(showToast = true)
+            }
+            .setCancelable(true)
             .show()
     }
 }
