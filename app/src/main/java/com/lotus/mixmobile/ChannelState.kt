@@ -9,7 +9,7 @@ package com.lotus.mixmobile
 class ChannelState(
     val index: Int,
     var name: String,
-    @Volatile var inputGainDb: Float = 0.0f,     // -12 .. +18 dB (preamp GAIN trim)
+    @Volatile var inputGainDb: Float = 0.0f,     // -12 .. +36 dB (preamp GAIN trim)
     @Volatile var aux1Send: Float = 0.20f,       // 0.0 .. 1.0
     @Volatile var aux2FxSend: Float = 0.35f,     // 0.0 .. 1.0
     @Volatile var gain: Float = 1.0f,            // 0.0 .. 1.8 (channel fader, post-DSP)

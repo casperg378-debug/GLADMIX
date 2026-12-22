@@ -109,6 +109,7 @@ class MainActivity : Activity() {
     private var ytIframeLoaded = false
     private var lastSentYtVolume = -1
     private var activeMusicEq = "FLAT"
+    private var activeVocalEq = "FLAT"
     private var activePresetName = "Live Vocal"
     private var lastTapMs = 0L
     private var tapBpmText = "TAP BPM"
@@ -517,6 +518,23 @@ class MainActivity : Activity() {
         val app = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(bgColor)
+            setOnApplyWindowInsetsListener { v, insets ->
+                if (android.os.Build.VERSION.SDK_INT >= 30) {
+                    val sys = insets.getInsets(
+                        android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
+                    )
+                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+                } else {
+                    @Suppress("DEPRECATION")
+                    v.setPadding(
+                        insets.systemWindowInsetLeft,
+                        insets.systemWindowInsetTop,
+                        insets.systemWindowInsetRight,
+                        insets.systemWindowInsetBottom
+                    )
+                }
+                insets
+            }
         }
 
         // ==================== COMPACT TOPBAR ====================
@@ -537,7 +555,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        brandCol.addView(createBrandWordmark(16f, 0.22f, Gravity.START))
+        brandCol.addView(createBrandWordmark(14.5f, 0.12f, Gravity.START))
         val stRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -563,7 +581,8 @@ class MainActivity : Activity() {
             typeface = Typeface.MONOSPACE
             setTextColor(mutedText)
             background = cardBg(slotBg, borderColor, 6, 1)
-            setPadding(dp(7), dp(4), dp(7), dp(4))
+            maxLines = 1
+            setPadding(dp(5), dp(3), dp(5), dp(3))
         }
         topbar.addView(gateBadge, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             rightMargin = dp(5)
@@ -1475,9 +1494,22 @@ class MainActivity : Activity() {
         }
         container.addView(presetDescTv)
 
+        // Category tabs: VOKAL (16) / MUSIK (20)
+        var showMusicCat = (safeIdx == 1)
+        val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(4)) }
+        val gridWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabVocalBtn = makePillBtn("EQ VOKAL (${EqPresetCatalog.vocalPresets.size})", !showMusicCat, cyanColor) {}
+        val tabMusicBtn = makePillBtn("EQ MUSIK (${EqPresetCatalog.musicPresets.size})", showMusicCat, emeraldColor) {}
+
+        var rebuildPresetGrid: () -> Unit = {}
         val applyEqDef = { p: EqPresetDef ->
             ch.setEqArrays(p.gains, p.freqs, p.qs)
             ch.eqEnabled = (p.id != "FLAT")
+            if (showMusicCat) {
+                activeMusicEq = p.id
+            } else {
+                activeVocalEq = p.id
+            }
             if (safeIdx == 0) {
                 if (p.hpfEnabled) { ch.hpfEnabled = true; ch.hpfFreq = p.hpfFreq }
                 engine.syncFilters(0)
@@ -1493,16 +1525,10 @@ class MainActivity : Activity() {
             val curQ = ch.getEqQs()[selectedBand]
             qLabelTv.text = "Band ${selectedBand + 1} (${eqView.getBandName(selectedBand)}) • Q = ${String.format("%.2f", curQ)}"
             presetDescTv.text = "${p.label}: ${p.desc}"
+            rebuildPresetGrid()
         }
 
-        // Category tabs: VOKAL (16) / MUSIK (20)
-        var showMusicCat = (safeIdx == 1)
-        val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(4)) }
-        val gridWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val tabVocalBtn = makePillBtn("EQ VOKAL (${EqPresetCatalog.vocalPresets.size})", !showMusicCat, cyanColor) {}
-        val tabMusicBtn = makePillBtn("EQ MUSIK (${EqPresetCatalog.musicPresets.size})", showMusicCat, emeraldColor) {}
-
-        val rebuildPresetGrid = {
+        rebuildPresetGrid = {
             tabVocalBtn.setTextColor(if (!showMusicCat) Color.parseColor("#0a1724") else textColor)
             tabVocalBtn.background = cardBg(if (!showMusicCat) cyanColor else slotBg, if (!showMusicCat) cyanColor else borderColor, 6, 1)
             tabMusicBtn.setTextColor(if (showMusicCat) Color.parseColor("#0a1724") else textColor)
@@ -1513,7 +1539,7 @@ class MainActivity : Activity() {
             list.chunked(4).forEach { rowItems ->
                 val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(3)) }
                 rowItems.forEachIndexed { cIdx, p ->
-                    val isActive = (safeIdx == 1 && activeMusicEq.equals(p.id, ignoreCase = true))
+                    val isActive = if (showMusicCat) activeMusicEq.equals(p.id, ignoreCase = true) else activeVocalEq.equals(p.id, ignoreCase = true)
                     val b = makePillBtn(p.label, isActive, p.accentColor) { applyEqDef(p) }
                     b.textSize = 8.2f
                     b.setPadding(dp(2), dp(3), dp(2), dp(3))
@@ -1810,7 +1836,8 @@ class MainActivity : Activity() {
                 gravity = Gravity.CENTER
                 setPadding(0, dp(3), 0, 0)
             }
-            val gainK = RotaryKnobView(this, "GAIN", -12f, 18f, ch.inputGainDb, true, amberColor, { v ->
+            val gainMax = if (idx == 0) 36f else 24f
+            val gainK = RotaryKnobView(this, "GAIN", -12f, gainMax, ch.inputGainDb.coerceIn(-12f, gainMax), true, amberColor, { v ->
                 val r = v.roundToInt(); if (r > 0) "+$r" else "$r"
             }) { v, _ -> ch.inputGainDb = v }
             val panK = RotaryKnobView(this, if (idx == 1) "BAL" else "PAN", -100f, 100f, ch.pan * 100f, true, accent, { v ->
@@ -2022,7 +2049,7 @@ class MainActivity : Activity() {
                 }
             })
             val ekRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; setPadding(0, dp(3), 0, 0) }
-            ekRow.addView(RotaryKnobView(this, "GAIN", -12f, 18f, ec.inputGainDb, true, amberColor, { v -> val r = v.roundToInt(); if (r > 0) "+$r" else "$r" }) { v, _ -> ec.inputGainDb = v }, LinearLayout.LayoutParams(dp(52), dp(52)))
+            ekRow.addView(RotaryKnobView(this, "GAIN", -12f, 36f, ec.inputGainDb, true, amberColor, { v -> val r = v.roundToInt(); if (r > 0) "+$r" else "$r" }) { v, _ -> ec.inputGainDb = v }, LinearLayout.LayoutParams(dp(52), dp(52)))
             ekRow.addView(RotaryKnobView(this, "PAN", -100f, 100f, ec.pan * 100f, true, accent, { v -> val r = v.roundToInt(); when { r == 0 -> "C"; r < 0 -> "L${-r}"; else -> "R$r" } }) { v, _ -> ec.pan = v / 100f }, LinearLayout.LayoutParams(dp(52), dp(52)))
             es1.addView(ekRow)
             estrip.addView(es1)
@@ -2773,6 +2800,9 @@ class MainActivity : Activity() {
             letterSpacing = spacingEm
             gravity = textGravity
             includeFontPadding = false
+            maxLines = 1
+            isSingleLine = true
+            ellipsize = android.text.TextUtils.TruncateAt.END
             setTextColor(Color.parseColor("#d8effe"))
             setShadowLayer(8f, 0f, 1.5f, Color.argb(145, 87, 179, 230))
             post {
@@ -3123,6 +3153,7 @@ class MainActivity : Activity() {
         prefs.putFloat("m_hrmSpread", engine.harmonySpread)
         prefs.putFloat("m_hrmHum", engine.harmonyHumanize)
         prefs.putString("active_music_eq", activeMusicEq)
+        prefs.putString("active_vocal_eq", activeVocalEq)
         prefs.putBoolean("cfg_keepScreen", keepScreenOnEnabled)
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
@@ -3212,6 +3243,7 @@ class MainActivity : Activity() {
         engine.harmonySpread = p.getFloat("m_hrmSpread", engine.harmonySpread).coerceIn(0f, 1f)
         engine.harmonyHumanize = p.getFloat("m_hrmHum", engine.harmonyHumanize).coerceIn(0f, 1f)
         activeMusicEq = p.getString("active_music_eq", activeMusicEq) ?: activeMusicEq
+        activeVocalEq = p.getString("active_vocal_eq", activeVocalEq) ?: activeVocalEq
         keepScreenOnEnabled = p.getBoolean("cfg_keepScreen", true)
         hapticEnabled = p.getBoolean("cfg_haptic", true)
         startupSfxEnabled = p.getBoolean("cfg_startupSfx", true)

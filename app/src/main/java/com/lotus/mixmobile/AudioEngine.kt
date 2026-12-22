@@ -47,7 +47,8 @@ class AudioEngine(private val context: Context) {
                 gateThreshold = 0.012f,
                 compThresholdDb = -18.0f,
                 compRatio = 3.5f,
-                compMakeupDb = 3.0f,
+                inputGainDb = 6.0f,
+                compMakeupDb = 5.0f,
                 reverbSend = 0.26f,
                 echoSend = 0.14f,
                 harmonySend = 0.28f
