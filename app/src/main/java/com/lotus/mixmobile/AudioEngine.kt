@@ -160,7 +160,11 @@ class AudioEngine(private val context: Context) {
     private val widener = StereoWidener(sampleRate)
     private val wdOutPair = FloatArray(2)
 
+    private var vocalNativeBuf = FloatArray(1024)
+    val isNativeDspActive: Boolean get() = NativeDsp.isLoaded
+
     init {
+        NativeDsp.init(sampleRate)
         syncFilters(0)
     }
 
@@ -186,6 +190,7 @@ class AudioEngine(private val context: Context) {
         eqUpperMid.setPeaking(sr, ch.eqUpperMidFreq.coerceIn(1300f, 4000f), ch.eqUpperMidDb, 1.3f)
         eqPres.setPeaking(sr, ch.eqPresFreq.coerceIn(2400f, 7500f), ch.eqPresenceDb, 1.25f)
         eqHigh.setHighShelf(sr, ch.eqHighFreq.coerceIn(6000f, 16500f), ch.eqHighDb, 0.707f)
+        NativeDsp.syncFilters(ch)
     }
 
     fun getAvailableInputDevices(): List<AudioDeviceInfo> {
@@ -345,39 +350,42 @@ class AudioEngine(private val context: Context) {
                     val hrmMix = harmonyMix
                     val hrmMode = harmonyMode
 
-                    for (i in 0 until count) {
-                        var dry = inSamples[i] / 32768f
+                    val useNativeVocal = NativeDsp.isLoaded
+                    if (useNativeVocal) {
+                        if (vocalNativeBuf.size < count) vocalNativeBuf = FloatArray(count)
+                        for (i in 0 until count) {
+                            vocalNativeBuf[i] = inSamples[i] / 32768f
+                        }
+                        NativeDsp.processVocalBlock(vocalNativeBuf, count, preampLin * ch0.gain, ch0)
+                    }
 
-                        // Channel 1 (VOCAL) DSP Chain
-                        dry *= preampLin * ch0.gain
-                        if (ch0.hpfEnabled) {
-                            dry = hpf.process(dry)
-                        }
-                        if (ch0.eqEnabled) {
-                            dry = eqSub.process(dry)
-                            dry = eqLow.process(dry)
-                            dry = eqLowMid.process(dry)
-                            dry = eqMid.process(dry)
-                            dry = eqUpperMid.process(dry)
-                            dry = eqPres.process(dry)
-                            dry = eqHigh.process(dry)
-                        }
-                        if (ch0.clarityEnabled) {
-                            dry = clarityExciter.process(dry, ch0.clarityAmount)
-                        }
-                        if (ch0.gateEnabled) {
-                            dry = gate.process(dry, ch0.gateThreshold)
-                        }
-                        if (ch0.deEsserEnabled) {
-                            dry = deEsser.process(dry, ch0.deEsserAmount)
-                        }
-                        if (ch0.compEnabled) {
-                            dry = comp.process(
-                                dry,
-                                thresholdDb = ch0.compThresholdDb,
-                                ratio = ch0.compRatio,
-                                makeupDb = ch0.compMakeupDb
-                            )
+                    for (i in 0 until count) {
+                        var dry = if (useNativeVocal) vocalNativeBuf[i] else inSamples[i] / 32768f
+
+                        if (!useNativeVocal) {
+                            // Kotlin fallback DSP chain
+                            dry *= preampLin * ch0.gain
+                            if (ch0.hpfEnabled) dry = hpf.process(dry)
+                            if (ch0.eqEnabled) {
+                                dry = eqSub.process(dry)
+                                dry = eqLow.process(dry)
+                                dry = eqLowMid.process(dry)
+                                dry = eqMid.process(dry)
+                                dry = eqUpperMid.process(dry)
+                                dry = eqPres.process(dry)
+                                dry = eqHigh.process(dry)
+                            }
+                            if (ch0.clarityEnabled) dry = clarityExciter.process(dry, ch0.clarityAmount)
+                            if (ch0.gateEnabled) dry = gate.process(dry, ch0.gateThreshold)
+                            if (ch0.deEsserEnabled) dry = deEsser.process(dry, ch0.deEsserAmount)
+                            if (ch0.compEnabled) {
+                                dry = comp.process(
+                                    dry,
+                                    thresholdDb = ch0.compThresholdDb,
+                                    ratio = ch0.compRatio,
+                                    makeupDb = ch0.compMakeupDb
+                                )
+                            }
                         }
 
                         if (ch0Audible) {
@@ -537,6 +545,7 @@ class AudioEngine(private val context: Context) {
         comp.reset()
         deEsser.reset()
         harmony.reset()
+        NativeDsp.reset()
         reverbL.reset()
         reverbR.reset()
         echo.reset()
