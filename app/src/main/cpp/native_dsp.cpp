@@ -856,23 +856,18 @@ Java_com_lotus_mixmobile_NativeDsp_nativeSyncFilterQ(
     gVocal.dirty.store(true, std::memory_order_release);
 }
 
-extern "C" JNIEXPORT void JNICALL
-Java_com_lotus_mixmobile_NativeDsp_nativeProcessVocalBlock(
-    JNIEnv* env, jobject,
-    jfloatArray buffer, jint count,
-    jfloat gainLin,
-    jboolean hpfEn,
-    jboolean eqEn,
-    jboolean clarityEn, jfloat clarityAmt,
-    jboolean gateEn, jfloat gateThr,
-    jboolean deEssEn, jfloat deEssAmt,
-    jboolean compEn, jfloat compThrDb, jfloat compRatio, jfloat compMakeupDb
+static void processVocalBufferInternal(
+    float* data, int count,
+    float gainLin,
+    bool hpfEn,
+    bool eqEn,
+    bool clarityEn, float clarityAmt,
+    bool gateEn, float gateThr,
+    bool deEssEn, float deEssAmt,
+    bool compEn, float compThrDb, float compRatio, float compMakeupDb
 ) {
-    if (!buffer || count <= 0) return;
+    if (!data || count <= 0) return;
     gVocal.smoothAndUpdateFilters();
-
-    jfloat* data = env->GetFloatArrayElements(buffer, nullptr);
-    if (!data) return;
 
     const float sr = gVocal.sampleRate;
     const float gateAtt = std::exp(-1.0f / (0.0018f * sr));
@@ -1026,6 +1021,31 @@ Java_com_lotus_mixmobile_NativeDsp_nativeProcessVocalBlock(
         gVocal.rtaLevels[b].store(norm, std::memory_order_relaxed);
     }
 
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lotus_mixmobile_NativeDsp_nativeProcessVocalBlock(
+    JNIEnv* env, jobject,
+    jfloatArray buffer, jint count,
+    jfloat gainLin,
+    jboolean hpfEn,
+    jboolean eqEn,
+    jboolean clarityEn, jfloat clarityAmt,
+    jboolean gateEn, jfloat gateThr,
+    jboolean deEssEn, jfloat deEssAmt,
+    jboolean compEn, jfloat compThrDb, jfloat compRatio, jfloat compMakeupDb
+) {
+    if (!buffer || count <= 0) return;
+    jfloat* data = env->GetFloatArrayElements(buffer, nullptr);
+    if (!data) return;
+    processVocalBufferInternal(
+        data, count, gainLin,
+        hpfEn == JNI_TRUE, eqEn == JNI_TRUE,
+        clarityEn == JNI_TRUE, clarityAmt,
+        gateEn == JNI_TRUE, gateThr,
+        deEssEn == JNI_TRUE, deEssAmt,
+        compEn == JNI_TRUE, compThrDb, compRatio, compMakeupDb
+    );
     env->ReleaseFloatArrayElements(buffer, data, 0);
 }
 
@@ -1326,4 +1346,355 @@ Java_com_lotus_mixmobile_NativeDsp_nativeMusicProcessStereoEx(
         data[i * 2 + 1] = softLimit(r);
     }
     env->ReleaseFloatArrayElements(interleaved, data, 0);
+}
+
+
+// ============================================================================
+// GLADMIX v1.2.0 — NATIVE C++17 AAUDIO FULL-DUPLEX LOW-LATENCY ENGINE
+// Direct mic -> C++ DSP (shared processVocalBufferInternal) -> stereo FX ->
+// speaker with zero Java/JNI buffer copies on the real-time audio callback.
+// ============================================================================
+#include <aaudio/AAudio.h>
+
+namespace {
+
+struct AaComb {
+    float buf[2400]{};
+    int len = 1200;
+    int pos = 0;
+    float lp = 0.0f;
+    void setLen(int n) { len = std::max(64, std::min(n, 2399)); if (pos >= len) pos = 0; }
+    void reset() { std::memset(buf, 0, sizeof(buf)); pos = 0; lp = 0.0f; }
+    inline float tick(float x, float fb, float damp) {
+        float y = buf[pos];
+        lp = y + (lp - y) * damp;
+        buf[pos] = x + lp * fb;
+        if (++pos >= len) pos = 0;
+        return y;
+    }
+};
+
+struct AaAllpass {
+    float buf[600]{};
+    int len = 240;
+    int pos = 0;
+    void setLen(int n) { len = std::max(32, std::min(n, 599)); if (pos >= len) pos = 0; }
+    void reset() { std::memset(buf, 0, sizeof(buf)); pos = 0; }
+    inline float tick(float x) {
+        float b = buf[pos];
+        float y = -x + b;
+        buf[pos] = x + b * 0.5f;
+        if (++pos >= len) pos = 0;
+        return y;
+    }
+};
+
+struct AaudioEngineState {
+    AAudioStream* inStream = nullptr;
+    AAudioStream* outStream = nullptr;
+    std::atomic<bool> running{false};
+    int sampleRate = 48000;
+
+    std::atomic<float> gainLin{2.0f};
+    std::atomic<bool> hpfEn{true};
+    std::atomic<bool> eqEn{true};
+    std::atomic<bool> clarityEn{true};
+    std::atomic<float> clarityAmt{0.35f};
+    std::atomic<bool> gateEn{true};
+    std::atomic<float> gateThr{0.015f};
+    std::atomic<bool> deEssEn{false};
+    std::atomic<float> deEssAmt{0.4f};
+    std::atomic<bool> compEn{true};
+    std::atomic<float> compThrDb{-16.0f};
+    std::atomic<float> compRatio{3.0f};
+    std::atomic<float> compMakeupDb{5.0f};
+
+    std::atomic<float> vocalGain{1.0f};
+    std::atomic<float> vocalPan{0.0f};
+    std::atomic<float> masterGainL{1.0f};
+    std::atomic<float> masterGainR{1.0f};
+    std::atomic<float> reverbSend{0.26f};
+    std::atomic<float> reverbMix{0.28f};
+    std::atomic<float> reverbRoom{0.55f};
+    std::atomic<float> echoSend{0.14f};
+    std::atomic<float> echoMix{0.20f};
+    std::atomic<float> echoFeedback{0.32f};
+    std::atomic<float> echoDelayMs{260.0f};
+
+    std::atomic<float> outPeakL{0.0f};
+    std::atomic<float> outPeakR{0.0f};
+    std::atomic<float> vocalPeak{0.0f};
+    std::atomic<float> estLatencyMs{0.0f};
+
+    float inBuf[1024]{};
+    float echoBuf[48000]{};
+    int echoPos = 0;
+    float echoLp = 0.0f;
+    AaComb combL[2], combR[2];
+    AaAllpass apL, apR;
+
+    void initFx(int sr) {
+        sampleRate = (sr > 8000) ? sr : 48000;
+        const float sc = static_cast<float>(sampleRate) / 48000.0f;
+        combL[0].setLen(static_cast<int>(1187 * sc));
+        combL[1].setLen(static_cast<int>(1699 * sc));
+        combR[0].setLen(static_cast<int>(1231 * sc));
+        combR[1].setLen(static_cast<int>(1747 * sc));
+        apL.setLen(static_cast<int>(241 * sc));
+        apR.setLen(static_cast<int>(277 * sc));
+        combL[0].reset(); combL[1].reset();
+        combR[0].reset(); combR[1].reset();
+        apL.reset(); apR.reset();
+        std::memset(echoBuf, 0, sizeof(echoBuf));
+        echoPos = 0;
+        echoLp = 0.0f;
+    }
+};
+
+static AaudioEngineState gAa;
+
+static inline float aaSoftLimit(float x) {
+    if (!std::isfinite(x)) return 0.0f;
+    const float ax = std::fabs(x);
+    if (ax <= 0.85f) return x;
+    const float sign = (x >= 0.0f) ? 1.0f : -1.0f;
+    return sign * (0.85f + 0.15f * std::tanh((ax - 0.85f) / 0.15f));
+}
+
+static aaudio_data_callback_result_t gladmixAaudioOutCallback(
+    AAudioStream* /*stream*/,
+    void* userData,
+    void* audioData,
+    int32_t numFrames
+) {
+    auto* st = static_cast<AaudioEngineState*>(userData);
+    auto* out = static_cast<float*>(audioData);
+    if (!st || !out || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+
+    const int32_t frames = std::min<int32_t>(numFrames, 1024);
+    int32_t readFrames = 0;
+    if (st->inStream && st->running.load(std::memory_order_relaxed)) {
+        readFrames = AAudioStream_read(st->inStream, st->inBuf, frames, 0);
+        if (readFrames < 0) readFrames = 0;
+    }
+    if (readFrames < frames) {
+        std::memset(st->inBuf + readFrames, 0, static_cast<size_t>(frames - readFrames) * sizeof(float));
+    }
+
+    processVocalBufferInternal(
+        st->inBuf, frames,
+        st->gainLin.load(std::memory_order_relaxed),
+        st->hpfEn.load(std::memory_order_relaxed),
+        st->eqEn.load(std::memory_order_relaxed),
+        st->clarityEn.load(std::memory_order_relaxed),
+        st->clarityAmt.load(std::memory_order_relaxed),
+        st->gateEn.load(std::memory_order_relaxed),
+        st->gateThr.load(std::memory_order_relaxed),
+        st->deEssEn.load(std::memory_order_relaxed),
+        st->deEssAmt.load(std::memory_order_relaxed),
+        st->compEn.load(std::memory_order_relaxed),
+        st->compThrDb.load(std::memory_order_relaxed),
+        st->compRatio.load(std::memory_order_relaxed),
+        st->compMakeupDb.load(std::memory_order_relaxed)
+    );
+
+    const float vGain = st->vocalGain.load(std::memory_order_relaxed);
+    const float vPan = std::max(-1.0f, std::min(1.0f, st->vocalPan.load(std::memory_order_relaxed)));
+    const float panL = std::cos((vPan + 1.0f) * 0.78539816f);
+    const float panR = std::sin((vPan + 1.0f) * 0.78539816f);
+    const float mL = st->masterGainL.load(std::memory_order_relaxed);
+    const float mR = st->masterGainR.load(std::memory_order_relaxed);
+
+    const float revAmt = st->reverbSend.load(std::memory_order_relaxed) * st->reverbMix.load(std::memory_order_relaxed);
+    const float revFb = 0.50f + 0.36f * std::max(0.0f, std::min(1.0f, st->reverbRoom.load(std::memory_order_relaxed)));
+    const float dlyAmt = st->echoSend.load(std::memory_order_relaxed) * st->echoMix.load(std::memory_order_relaxed);
+    const float dlyFb = std::max(0.0f, std::min(0.82f, st->echoFeedback.load(std::memory_order_relaxed)));
+    const int dlySamples = std::max(64, std::min(47900, static_cast<int>(st->echoDelayMs.load(std::memory_order_relaxed) * 0.001f * st->sampleRate)));
+
+    float peakL = 0.0f, peakR = 0.0f, vPeak = 0.0f;
+    for (int32_t i = 0; i < frames; ++i) {
+        const float dry = st->inBuf[i] * vGain;
+        const float ad = std::fabs(dry);
+        if (ad > vPeak) vPeak = ad;
+
+        float dlyOut = 0.0f;
+        if (dlyAmt > 0.001f) {
+            int rIdx = st->echoPos - dlySamples;
+            if (rIdx < 0) rIdx += 48000;
+            dlyOut = st->echoBuf[rIdx];
+            st->echoLp = st->echoLp * 0.55f + dlyOut * 0.45f;
+            st->echoBuf[st->echoPos] = dry + st->echoLp * dlyFb;
+            if (++st->echoPos >= 48000) st->echoPos = 0;
+        }
+
+        float revL = 0.0f, revR = 0.0f;
+        if (revAmt > 0.001f) {
+            const float revIn = dry + dlyOut * 0.25f;
+            revL = (st->combL[0].tick(revIn, revFb, 0.28f) + st->combL[1].tick(revIn, revFb, 0.30f)) * 0.35f;
+            revR = (st->combR[0].tick(revIn, revFb, 0.28f) + st->combR[1].tick(revIn, revFb, 0.30f)) * 0.35f;
+            revL = st->apL.tick(revL);
+            revR = st->apR.tick(revR);
+        }
+
+        const float l = aaSoftLimit((dry * panL + dlyOut * dlyAmt + revL * revAmt) * mL);
+        const float r = aaSoftLimit((dry * panR + dlyOut * dlyAmt + revR * revAmt) * mR);
+        out[i * 2] = l;
+        out[i * 2 + 1] = r;
+        const float al = std::fabs(l), ar = std::fabs(r);
+        if (al > peakL) peakL = al;
+        if (ar > peakR) peakR = ar;
+    }
+    if (numFrames > frames) {
+        std::memset(out + frames * 2, 0, static_cast<size_t>((numFrames - frames) * 2) * sizeof(float));
+    }
+
+    st->outPeakL.store(peakL, std::memory_order_relaxed);
+    st->outPeakR.store(peakR, std::memory_order_relaxed);
+    st->vocalPeak.store(vPeak, std::memory_order_relaxed);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
+static void gladmixStopAaudioInternal() {
+    gAa.running.store(false, std::memory_order_release);
+    if (gAa.outStream) {
+        AAudioStream_requestStop(gAa.outStream);
+        AAudioStream_close(gAa.outStream);
+        gAa.outStream = nullptr;
+    }
+    if (gAa.inStream) {
+        AAudioStream_requestStop(gAa.inStream);
+        AAudioStream_close(gAa.inStream);
+        gAa.inStream = nullptr;
+    }
+    gAa.outPeakL.store(0.0f, std::memory_order_relaxed);
+    gAa.outPeakR.store(0.0f, std::memory_order_relaxed);
+    gAa.vocalPeak.store(0.0f, std::memory_order_relaxed);
+}
+
+} // namespace
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_lotus_mixmobile_NativeDsp_nativeAaudioStart(
+    JNIEnv*, jobject,
+    jint sampleRate, jint bufferMode, jint inputDeviceId, jint outputDeviceId
+) {
+    gladmixStopAaudioInternal();
+    gAa.initFx(sampleRate);
+
+    AAudioStreamBuilder* outBuilder = nullptr;
+    if (AAudio_createStreamBuilder(&outBuilder) != AAUDIO_OK || !outBuilder) return JNI_FALSE;
+    AAudioStreamBuilder_setDirection(outBuilder, AAUDIO_DIRECTION_OUTPUT);
+    AAudioStreamBuilder_setSampleRate(outBuilder, sampleRate);
+    AAudioStreamBuilder_setChannelCount(outBuilder, 2);
+    AAudioStreamBuilder_setFormat(outBuilder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setPerformanceMode(outBuilder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setSharingMode(outBuilder, AAUDIO_SHARING_MODE_EXCLUSIVE);
+    if (outputDeviceId > 0) AAudioStreamBuilder_setDeviceId(outBuilder, outputDeviceId);
+    AAudioStreamBuilder_setDataCallback(outBuilder, gladmixAaudioOutCallback, &gAa);
+
+    aaudio_result_t res = AAudioStreamBuilder_openStream(outBuilder, &gAa.outStream);
+    if (res != AAUDIO_OK) {
+        AAudioStreamBuilder_setSharingMode(outBuilder, AAUDIO_SHARING_MODE_SHARED);
+        res = AAudioStreamBuilder_openStream(outBuilder, &gAa.outStream);
+    }
+    AAudioStreamBuilder_delete(outBuilder);
+    if (res != AAUDIO_OK || !gAa.outStream) { gladmixStopAaudioInternal(); return JNI_FALSE; }
+
+    const int32_t outSr = AAudioStream_getSampleRate(gAa.outStream);
+    const int32_t outBurst = std::max<int32_t>(32, AAudioStream_getFramesPerBurst(gAa.outStream));
+    const int32_t mult = (bufferMode == 0) ? 2 : ((bufferMode == 1) ? 3 : 4);
+    AAudioStream_setBufferSizeInFrames(gAa.outStream, outBurst * mult);
+    gAa.initFx(outSr);
+
+    AAudioStreamBuilder* inBuilder = nullptr;
+    if (AAudio_createStreamBuilder(&inBuilder) != AAUDIO_OK || !inBuilder) { gladmixStopAaudioInternal(); return JNI_FALSE; }
+    AAudioStreamBuilder_setDirection(inBuilder, AAUDIO_DIRECTION_INPUT);
+    AAudioStreamBuilder_setSampleRate(inBuilder, outSr);
+    AAudioStreamBuilder_setChannelCount(inBuilder, 1);
+    AAudioStreamBuilder_setFormat(inBuilder, AAUDIO_FORMAT_PCM_FLOAT);
+    AAudioStreamBuilder_setPerformanceMode(inBuilder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
+    AAudioStreamBuilder_setSharingMode(inBuilder, AAUDIO_SHARING_MODE_EXCLUSIVE);
+    AAudioStreamBuilder_setInputPreset(inBuilder, AAUDIO_INPUT_PRESET_UNPROCESSED);
+    if (inputDeviceId > 0) AAudioStreamBuilder_setDeviceId(inBuilder, inputDeviceId);
+
+    res = AAudioStreamBuilder_openStream(inBuilder, &gAa.inStream);
+    if (res != AAUDIO_OK) {
+        AAudioStreamBuilder_setSharingMode(inBuilder, AAUDIO_SHARING_MODE_SHARED);
+        AAudioStreamBuilder_setInputPreset(inBuilder, AAUDIO_INPUT_PRESET_VOICE_RECOGNITION);
+        res = AAudioStreamBuilder_openStream(inBuilder, &gAa.inStream);
+    }
+    AAudioStreamBuilder_delete(inBuilder);
+    if (res != AAUDIO_OK || !gAa.inStream) { gladmixStopAaudioInternal(); return JNI_FALSE; }
+
+    const int32_t inBurst = std::max<int32_t>(32, AAudioStream_getFramesPerBurst(gAa.inStream));
+    AAudioStream_setBufferSizeInFrames(gAa.inStream, inBurst * mult);
+    const float latMs = (static_cast<float>(outBurst * mult + inBurst * mult) * 1000.0f) / static_cast<float>(outSr > 0 ? outSr : 48000);
+    gAa.estLatencyMs.store(latMs, std::memory_order_relaxed);
+
+    gAa.running.store(true, std::memory_order_release);
+    if (AAudioStream_requestStart(gAa.inStream) != AAUDIO_OK ||
+        AAudioStream_requestStart(gAa.outStream) != AAUDIO_OK) {
+        gladmixStopAaudioInternal();
+        return JNI_FALSE;
+    }
+    return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lotus_mixmobile_NativeDsp_nativeAaudioStop(JNIEnv*, jobject) {
+    gladmixStopAaudioInternal();
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lotus_mixmobile_NativeDsp_nativeAaudioSyncParams(
+    JNIEnv*, jobject,
+    jfloat gainLin,
+    jboolean hpfEn, jboolean eqEn,
+    jboolean clarityEn, jfloat clarityAmt,
+    jboolean gateEn, jfloat gateThr,
+    jboolean deEssEn, jfloat deEssAmt,
+    jboolean compEn, jfloat compThrDb, jfloat compRatio, jfloat compMakeupDb,
+    jfloat vocalGain, jfloat vocalPan,
+    jfloat masterGainL, jfloat masterGainR,
+    jfloat reverbSend, jfloat reverbMix, jfloat reverbRoom,
+    jfloat echoSend, jfloat echoMix, jfloat echoFeedback, jfloat echoDelayMs
+) {
+    gAa.gainLin.store(gainLin, std::memory_order_relaxed);
+    gAa.hpfEn.store(hpfEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.eqEn.store(eqEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.clarityEn.store(clarityEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.clarityAmt.store(clarityAmt, std::memory_order_relaxed);
+    gAa.gateEn.store(gateEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.gateThr.store(gateThr, std::memory_order_relaxed);
+    gAa.deEssEn.store(deEssEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.deEssAmt.store(deEssAmt, std::memory_order_relaxed);
+    gAa.compEn.store(compEn == JNI_TRUE, std::memory_order_relaxed);
+    gAa.compThrDb.store(compThrDb, std::memory_order_relaxed);
+    gAa.compRatio.store(compRatio, std::memory_order_relaxed);
+    gAa.compMakeupDb.store(compMakeupDb, std::memory_order_relaxed);
+    gAa.vocalGain.store(vocalGain, std::memory_order_relaxed);
+    gAa.vocalPan.store(vocalPan, std::memory_order_relaxed);
+    gAa.masterGainL.store(masterGainL, std::memory_order_relaxed);
+    gAa.masterGainR.store(masterGainR, std::memory_order_relaxed);
+    gAa.reverbSend.store(reverbSend, std::memory_order_relaxed);
+    gAa.reverbMix.store(reverbMix, std::memory_order_relaxed);
+    gAa.reverbRoom.store(reverbRoom, std::memory_order_relaxed);
+    gAa.echoSend.store(echoSend, std::memory_order_relaxed);
+    gAa.echoMix.store(echoMix, std::memory_order_relaxed);
+    gAa.echoFeedback.store(echoFeedback, std::memory_order_relaxed);
+    gAa.echoDelayMs.store(echoDelayMs, std::memory_order_relaxed);
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_lotus_mixmobile_NativeDsp_nativeAaudioGetTelemetry(JNIEnv* env, jobject, jfloatArray outArr) {
+    if (!outArr) return;
+    jsize len = env->GetArrayLength(outArr);
+    if (len < 4) return;
+    jfloat buf[4] = {
+        gAa.outPeakL.load(std::memory_order_relaxed),
+        gAa.outPeakR.load(std::memory_order_relaxed),
+        gAa.vocalPeak.load(std::memory_order_relaxed),
+        gAa.estLatencyMs.load(std::memory_order_relaxed)
+    };
+    env->SetFloatArrayRegion(outArr, 0, 4, buf);
 }

@@ -15,4 +15,5 @@ target_compile_options(gladmix_dsp PRIVATE
 )
 
 find_library(log-lib log)
-target_link_libraries(gladmix_dsp ${log-lib})
+find_library(aaudio-lib aaudio)
+target_link_libraries(gladmix_dsp ${log-lib} ${aaudio-lib})
