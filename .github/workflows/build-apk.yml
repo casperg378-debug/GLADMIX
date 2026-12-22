@@ -27,7 +27,7 @@ jobs:
           SDK_ROOT="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
           yes | "$SDKMGR" --licenses > /dev/null || true
-          "$SDKMGR" "platforms;android-35" "build-tools;35.0.0"
+          "$SDKMGR" "platforms;android-35" "build-tools;35.0.0" "ndk;27.0.12077973" "cmake;3.22.1"
 
       - name: Set up Gradle 8.10.2
         uses: gradle/actions/setup-gradle@v4
@@ -40,7 +40,7 @@ jobs:
       - name: Upload GLADMIX Debug APK
         uses: actions/upload-artifact@v4
         with:
-          name: GLADMIX-v0.5.4-debug-apk
+          name: GLADMIX-v1.0.1-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
           retention-days: 30
