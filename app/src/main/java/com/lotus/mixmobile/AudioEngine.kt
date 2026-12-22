@@ -282,25 +282,19 @@ class AudioEngine(private val context: Context) {
                 worker = Thread({
                     while (running.get()) {
                         val ch0 = channels[0]
+                        val fxBus = channels[2]
                         val anySolo = channels.any { it.solo }
                         val ch0Aud = !ch0.muted && (!anySolo || ch0.solo)
-                        val preampLin = 10.0.pow((ch0.inputGainDb / 20.0)).toFloat()
-                        val vEffGain = if (ch0Aud) ch0.gain else 0f
+                        val preampLin = if (ch0Aud) 10.0.pow((ch0.inputGainDb / 20.0)).toFloat() else 0f
+                        val fxAud = !fxBus.muted && (!anySolo || fxBus.solo)
+                        val effRevMix = if (fxAud && fxBus.reverbEnabled) reverbMix * fxBus.gain * fxBus.reverbSend else 0f
+                        val effDlyMix = if (fxAud && fxBus.delayEnabled) echoMix * fxBus.gain * fxBus.echoSend else 0f
                         NativeDsp.aaudioSyncParams(
                             preampLin, ch0,
                             masterGainL, masterGainR,
-                            reverbMix, reverbRoomSize,
-                            echoMix, echoFeedback, echoDelayMs.toFloat()
+                            effRevMix, reverbRoomSize,
+                            effDlyMix, echoFeedback, echoDelayMs.toFloat()
                         )
-                        if (!ch0Aud) {
-                            // Ensure muted vocal outputs silence immediately
-                            NativeDsp.aaudioSyncParams(
-                                0f, ch0,
-                                masterGainL, masterGainR,
-                                reverbMix, reverbRoomSize,
-                                echoMix, echoFeedback, echoDelayMs.toFloat()
-                            )
-                        }
                         NativeDsp.aaudioGetTelemetry(tele)
                         outputPeakL = max(tele[0], outputPeakL * 0.72f)
                         outputPeakR = max(tele[1], outputPeakR * 0.72f)

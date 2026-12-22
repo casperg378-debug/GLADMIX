@@ -132,6 +132,7 @@ class MainActivity : Activity() {
     private var localMusicPlayer: LocalMusicPlayer? = null
     private var localMusicTitleTv: TextView? = null
     private var localPlayBtn: Button? = null
+    private var engineBadgeTv: TextView? = null
     private var fallbackPhase = 0f
     private var vocalInputLabel = "INSERT"
     private var vocalInputSub = "MIC / USB IN"
@@ -382,6 +383,12 @@ class MainActivity : Activity() {
 
                 val gateClosed = engine.vocalGateClosed || !ch0Audible
                 gateBadge.text = if (!ch0Audible) "M:MUTE" else if (gateClosed) "G:MUTE" else "G:OPEN"
+                val liveEngineTxt = when {
+                    engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (~${engine.estimatedLatencyMs} ms)"
+                    engine.isNativeDspActive -> "DSP & EQ: NATIVE C++ (JAVA I/O ~${engine.estimatedLatencyMs} ms)"
+                    else -> "DSP & EQ ENGINE: KOTLIN FALLBACK"
+                }
+                if (engineBadgeTv?.text != liveEngineTxt) engineBadgeTv?.text = liveEngineTxt
                 gateBadge.setTextColor(if (gateClosed) amberColor else emeraldColor)
                 gateBadge.background = cardBg(slotBg, if (gateClosed) amberColor else emeraldColor, 6, 1)
             } else {
@@ -935,9 +942,9 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(10) }
         }
         aboutCard.addView(makePanelTitle("TENTANG GLADMIX", accentColor))
-        aboutCard.addView(TextView(this).apply {
+        val eBadge = TextView(this).apply {
             text = when {
-                engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (LOW-LATENCY)"
+                engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (~${engine.estimatedLatencyMs} ms)"
                 engine.isNativeDspActive -> "DSP & EQ ENGINE: NATIVE C++ (AKTIF)"
                 else -> "DSP & EQ ENGINE: KOTLIN FALLBACK"
             }
@@ -945,7 +952,9 @@ class MainActivity : Activity() {
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (engine.isNativeDspActive) emeraldColor else amberColor)
             setPadding(0, 0, 0, dp(6))
-        })
+        }
+        engineBadgeTv = eBadge
+        aboutCard.addView(eBadge)
         aboutCard.addView(TextView(this).apply {
             text = "GLADMIX adalah sebuah digital mixer untuk streamer, penyanyi karaoke, dan konten kreator. Hadir dengan kontrol vokal presisi, efek real-time berlatensi rendah, dan performa panggung profesional langsung dari genggamanmu."
             textSize = 11.5f
@@ -1895,7 +1904,7 @@ class MainActivity : Activity() {
             }
             when (idx) {
                 0 -> {
-                    (1..8).forEach { addSlot("0_s$it") }
+                    (1..6).forEach { addSlot("0_s$it") }
                 }
                 1 -> {
                     (1..6).forEach { addSlot("1_s$it") }
@@ -1934,13 +1943,13 @@ class MainActivity : Activity() {
                 val fmtEq = { v: Float -> val r = v.roundToInt(); if (r > 0) "+$r" else "$r" }
                 eqKnobs.addView(RotaryKnobView(this, "LOW", -12f, 12f, ch.eqLowDb, true, Color.parseColor("#38bdf8"), fmtEq) { v, _ ->
                     ch.eqLowDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(34), 1f))
+                }, LinearLayout.LayoutParams(0, dp(40), 1f))
                 eqKnobs.addView(RotaryKnobView(this, "MID", -12f, 12f, ch.eqMidDb, true, emeraldColor, fmtEq) { v, _ ->
                     ch.eqMidDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(34), 1f))
+                }, LinearLayout.LayoutParams(0, dp(40), 1f))
                 eqKnobs.addView(RotaryKnobView(this, "AIR", -12f, 12f, ch.eqHighDb, true, Color.parseColor("#a78bfa"), fmtEq) { v, _ ->
                     ch.eqHighDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(34), 1f))
+                }, LinearLayout.LayoutParams(0, dp(40), 1f))
                 eqStrip.addView(eqKnobs)
                 strip.addView(eqStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     setMargins(dp(5), dp(1), dp(5), dp(3))
@@ -1978,8 +1987,8 @@ class MainActivity : Activity() {
             }
             val meter = VerticalMeterView(this)
             channelMeters.add(meter)
-            fz.addView(fader, LinearLayout.LayoutParams(dp(52), dp(128)))
-            fz.addView(meter, LinearLayout.LayoutParams(dp(12), dp(118)).apply { leftMargin = dp(6) })
+            fz.addView(fader, LinearLayout.LayoutParams(dp(52), dp(112)))
+            fz.addView(meter, LinearLayout.LayoutParams(dp(12), dp(104)).apply { leftMargin = dp(6) })
             strip.addView(fz)
 
             // 5. MUTE / SOLO
@@ -2245,11 +2254,11 @@ class MainActivity : Activity() {
         })
         bottom.addView(TextView(this).apply {
             text = "ATUR"
-            textSize = 8.5f
+            textSize = 9f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (isOn) textColor else mutedText)
             background = cardBg(slotBg, if (isOn) color else borderColor, 5, 1)
-            setPadding(dp(7), dp(2), dp(7), dp(2))
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             setOnClickListener { onEdit() }
         })
         card.addView(bottom)
