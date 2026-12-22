@@ -22,7 +22,11 @@ import android.media.AudioFormat
 import android.media.AudioTrack
 import android.media.MediaPlayer
 import java.util.Locale
+import android.content.Intent
+import android.media.audiofx.BassBoost
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
+import android.media.audiofx.Virtualizer
 import android.media.audiofx.Visualizer
 import android.os.Bundle
 import android.os.Handler
@@ -121,6 +125,12 @@ class MainActivity : Activity() {
     private var musicVizActive = false
     private var musicEqFx: Equalizer? = null
     private var musicEqReady = false
+    private var musicBassFx: BassBoost? = null
+    private var musicVirtFx: Virtualizer? = null
+    private var musicLoudFx: LoudnessEnhancer? = null
+    private var localMusicPlayer: LocalMusicPlayer? = null
+    private var localMusicTitleTv: TextView? = null
+    private var localPlayBtn: Button? = null
     private var fallbackPhase = 0f
     private var vocalInputLabel = "INSERT"
     private var vocalInputSub = "MIC / USB IN"
@@ -208,29 +218,136 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun ensureMusicBoostFx() {
+        if (musicBassFx == null) {
+            try { musicBassFx = BassBoost(0, 0) } catch (_: Throwable) {}
+        }
+        if (musicVirtFx == null) {
+            try { musicVirtFx = Virtualizer(0, 0) } catch (_: Throwable) {}
+        }
+        if (musicLoudFx == null) {
+            try { musicLoudFx = LoudnessEnhancer(0) } catch (_: Throwable) {}
+        }
+    }
+
     private fun applyMusicSystemEq(ch: ChannelState) {
-        val eq = ensureMusicEqFx() ?: return
+        // 1. Always update Native C++ stereo 7-Band EQ for local MP3/WAV player
+        NativeDsp.syncMusicEq(ch)
+
+        // 2. Apply punchy global system FX stack for YouTube WebView
+        val eq = ensureMusicEqFx()
+        ensureMusicBoostFx()
+        val fxActive = ch.eqEnabled || activeMusicEq != "FLAT"
         try {
-            val numBands = eq.numberOfBands.toInt()
-            val range = eq.bandLevelRange
-            val minMb = range[0].toInt()
-            val maxMb = range[1].toInt()
-            eq.enabled = ch.eqEnabled || activeMusicEq != "FLAT"
-            for (b in 0 until numBands) {
-                val freqHz = eq.getCenterFreq(b.toShort()) / 1000f
-                val db = when {
-                    freqHz < 95f -> ch.eqSubDb + ch.eqLowDb * 0.45f
-                    freqHz < 260f -> ch.eqLowDb
-                    freqHz < 650f -> ch.eqLowMidDb
-                    freqHz < 1700f -> ch.eqMidDb
-                    freqHz < 3600f -> ch.eqUpperMidDb
-                    freqHz < 7000f -> ch.eqPresenceDb
-                    else -> ch.eqHighDb
-                }.coerceIn(-15f, 15f)
-                val mb = (db * 100f).roundToInt().coerceIn(minMb, maxMb).toShort()
-                eq.setBandLevel(b.toShort(), mb)
+            if (eq != null) {
+                val numBands = eq.numberOfBands.toInt()
+                val range = eq.bandLevelRange
+                val minMb = range[0].toInt()
+                val maxMb = range[1].toInt()
+                eq.enabled = fxActive
+                for (b in 0 until numBands) {
+                    val freqHz = eq.getCenterFreq(b.toShort()) / 1000f
+                    val db = when {
+                        freqHz < 95f -> ch.eqSubDb + ch.eqLowDb * 0.65f
+                        freqHz < 260f -> ch.eqLowDb * 1.15f
+                        freqHz < 650f -> ch.eqLowMidDb
+                        freqHz < 1700f -> ch.eqMidDb
+                        freqHz < 3600f -> ch.eqUpperMidDb
+                        freqHz < 7000f -> ch.eqPresenceDb
+                        else -> ch.eqHighDb * 1.1f
+                    }.coerceIn(-15f, 15f)
+                    val mb = (db * 100f).roundToInt().coerceIn(minMb, maxMb).toShort()
+                    eq.setBandLevel(b.toShort(), mb)
+                }
             }
         } catch (_: Throwable) {}
+
+        val bassStrength = when (activeMusicEq) {
+            "BASS+" -> 950
+            "DANGDUT" -> 820
+            "ROCK" -> 650
+            "KARAOKE" -> 500
+            "POP" -> 420
+            else -> ((ch.eqSubDb + ch.eqLowDb) * 55f).roundToInt().coerceIn(0, 1000)
+        }
+        val virtStrength = when (activeMusicEq) {
+            "KARAOKE", "ROCK" -> 650
+            "POP", "DANGDUT" -> 480
+            "BASS+" -> 350
+            else -> 0
+        }
+        val loudMb = when (activeMusicEq) {
+            "BASS+" -> 650
+            "DANGDUT" -> 600
+            "ROCK" -> 550
+            "POP" -> 450
+            "KARAOKE" -> 500
+            else -> 0
+        }
+        try {
+            musicBassFx?.let {
+                it.enabled = fxActive && bassStrength > 0
+                if (it.strengthSupported) it.setStrength(bassStrength.toShort())
+            }
+        } catch (_: Throwable) {}
+        try {
+            musicVirtFx?.let {
+                it.enabled = fxActive && virtStrength > 0
+                if (it.strengthSupported) it.setStrength(virtStrength.toShort())
+            }
+        } catch (_: Throwable) {}
+        try {
+            musicLoudFx?.let {
+                it.enabled = fxActive && loudMb > 0
+                it.setTargetGain(loudMb)
+            }
+        } catch (_: Throwable) {}
+    }
+
+    private fun ensureLocalMusicPlayer(): LocalMusicPlayer {
+        localMusicPlayer?.let { return it }
+        val p = LocalMusicPlayer(
+            context = this,
+            channelProvider = { engine.channels[1] },
+            gainProvider = {
+                val ch1 = engine.channels[1]
+                val anySolo = engine.channels.any { it.solo }
+                val audible = !ch1.muted && (!anySolo || ch1.solo)
+                if (audible) ch1.gain * ((engine.masterGainL + engine.masterGainR) * 0.5f) else 0f
+            },
+            onStatusChange = { title, playing ->
+                uiHandler.post {
+                    localMusicTitleTv?.text = title
+                    localPlayBtn?.text = if (playing) "PAUSE" else "PLAY"
+                }
+            }
+        )
+        localMusicPlayer = p
+        return p
+    }
+
+    private fun openLocalAudioPicker() {
+        try {
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                addCategory(Intent.CATEGORY_OPENABLE)
+                type = "audio/*"
+            }
+            startActivityForResult(intent, 202)
+        } catch (_: Throwable) {
+            Toast.makeText(this, "Tidak bisa membuka pemilih file audio", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 202 && resultCode == Activity.RESULT_OK) {
+            val uri = data?.data ?: return
+            try {
+                contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Throwable) {}
+            ensureLocalMusicPlayer().playUri(uri)
+        }
     }
 
     private val meterRunnable = object : Runnable {
@@ -386,7 +503,11 @@ class MainActivity : Activity() {
         try { MixerService.stop(this) } catch (_: Exception) {}
         try { ytWebView.destroy() } catch (_: Exception) {}
         releaseMusicVisualizer()
+        try { localMusicPlayer?.stop() } catch (_: Throwable) {}; localMusicPlayer = null
         try { musicEqFx?.release() } catch (_: Throwable) {}; musicEqFx = null; musicEqReady = false
+        try { musicBassFx?.release() } catch (_: Throwable) {}; musicBassFx = null
+        try { musicVirtFx?.release() } catch (_: Throwable) {}; musicVirtFx = null
+        try { musicLoudFx?.release() } catch (_: Throwable) {}; musicLoudFx = null
         try { splashShimmerAnimator?.cancel() } catch (_: Throwable) {}; splashShimmerAnimator = null
         stopAllSfx()
         audioDeviceCallback?.let { (getSystemService(Context.AUDIO_SERVICE) as AudioManager).unregisterAudioDeviceCallback(it) }
@@ -791,6 +912,13 @@ class MainActivity : Activity() {
             ).apply { topMargin = dp(10) }
         }
         aboutCard.addView(makePanelTitle("TENTANG GLADMIX", accentColor))
+        aboutCard.addView(TextView(this).apply {
+            text = if (engine.isNativeDspActive) "DSP & EQ ENGINE: NATIVE C++ (AKTIF)" else "DSP & EQ ENGINE: KOTLIN FALLBACK"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (engine.isNativeDspActive) emeraldColor else amberColor)
+            setPadding(0, 0, 0, dp(6))
+        })
         aboutCard.addView(TextView(this).apply {
             text = "GLADMIX adalah sebuah digital mixer untuk streamer, penyanyi karaoke, dan konten kreator. Hadir dengan kontrol vokal presisi, efek real-time berlatensi rendah, dan performa panggung profesional langsung dari genggamanmu."
             textSize = 11.5f
@@ -2182,6 +2310,36 @@ class MainActivity : Activity() {
         eqCard.addView(makePanelTitle("PRESET EQ MUSIK (CH 2 ST)", emeraldColor))
         musicEqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         eqCard.addView(musicEqRow)
+
+        val localTitle = TextView(this).apply {
+            text = "Musik lokal (Native C++ EQ): Belum ada lagu"
+            textSize = 9.5f
+            setTextColor(mutedText)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+            setPadding(dp(2), dp(8), dp(2), dp(4))
+        }
+        localMusicTitleTv = localTitle
+        eqCard.addView(localTitle)
+
+        val localRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val pickBtn = makePillBtn("PILIH MP3/WAV", false, cyanColor) { openLocalAudioPicker() }
+        val playPauseBtn = makePillBtn("PLAY", false, emeraldColor) {
+            val p = ensureLocalMusicPlayer()
+            val playing = p.togglePause()
+            localPlayBtn?.text = if (playing) "PAUSE" else "PLAY"
+        }
+        localPlayBtn = playPauseBtn
+        val stopLocalBtn = makePillBtn("STOP", false, redColor) {
+            localMusicPlayer?.stop()
+            localPlayBtn?.text = "PLAY"
+            localMusicTitleTv?.text = "Musik lokal dihentikan"
+        }
+        pickBtn.textSize = 8.5f; playPauseBtn.textSize = 8.5f; stopLocalBtn.textSize = 8.5f
+        localRow.addView(pickBtn, LinearLayout.LayoutParams(0, dp(32), 1.4f).apply { rightMargin = dp(4) })
+        localRow.addView(playPauseBtn, LinearLayout.LayoutParams(0, dp(32), 1f).apply { rightMargin = dp(4) })
+        localRow.addView(stopLocalBtn, LinearLayout.LayoutParams(0, dp(32), 1f))
+        eqCard.addView(localRow)
         col.addView(eqCard)
 
         return col
@@ -2191,11 +2349,11 @@ class MainActivity : Activity() {
         musicEqRow.removeAllViews()
         val presets = listOf(
             "FLAT" to Triple(0f, 0f, 0f),
-            "POP" to Triple(2f, -1f, 3f),
-            "ROCK" to Triple(4f, -2f, 4f),
-            "DANGDUT" to Triple(5f, 2f, 3f),
-            "BASS+" to Triple(7f, -1f, 1f),
-            "KARAOKE" to Triple(3f, -3f, 2f)
+            "POP" to Triple(4f, -2f, 5f),
+            "ROCK" to Triple(6f, -3f, 6f),
+            "DANGDUT" to Triple(8f, 2f, 5f),
+            "BASS+" to Triple(11f, -2f, 2f),
+            "KARAOKE" to Triple(5f, -5f, 4f)
         )
         presets.forEachIndexed { i, (label, vals) ->
             val b = makePillBtn(label, activeMusicEq == label, emeraldColor) {
