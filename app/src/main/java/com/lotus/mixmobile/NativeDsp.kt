@@ -233,4 +233,64 @@ object NativeDsp {
         bassPunch01: Float,
         stereoWidth: Float
     )
+
+    // ---- Native C++ AAudio Full-Duplex Low-Latency Engine (v1.2.0) ----
+    fun aaudioStart(sampleRate: Int, bufferMode: Int, inputDeviceId: Int, outputDeviceId: Int): Boolean {
+        if (!isLoaded) return false
+        return try { nativeAaudioStart(sampleRate, bufferMode, inputDeviceId, outputDeviceId) } catch (_: Throwable) { false }
+    }
+
+    fun aaudioStop() {
+        if (!isLoaded) return
+        try { nativeAaudioStop() } catch (_: Throwable) {}
+    }
+
+    fun aaudioSyncParams(
+        gainLin: Float,
+        ch: ChannelState,
+        masterGainL: Float,
+        masterGainR: Float,
+        reverbMix: Float,
+        reverbRoom: Float,
+        echoMix: Float,
+        echoFeedback: Float,
+        echoDelayMs: Float
+    ) {
+        if (!isLoaded) return
+        try {
+            nativeAaudioSyncParams(
+                gainLin,
+                ch.hpfEnabled, ch.eqEnabled,
+                ch.clarityEnabled, ch.clarityAmount,
+                ch.gateEnabled, ch.gateThreshold,
+                ch.deEsserEnabled, ch.deEsserAmount,
+                ch.compEnabled, ch.compThresholdDb, ch.compRatio, ch.compMakeupDb,
+                ch.gain, ch.pan,
+                masterGainL, masterGainR,
+                ch.aux2FxSend, reverbMix, reverbRoom,
+                ch.aux1Send, echoMix, echoFeedback, echoDelayMs
+            )
+        } catch (_: Throwable) {}
+    }
+
+    fun aaudioGetTelemetry(out: FloatArray) {
+        if (!isLoaded || out.size < 4) return
+        try { nativeAaudioGetTelemetry(out) } catch (_: Throwable) {}
+    }
+
+    private external fun nativeAaudioStart(sampleRate: Int, bufferMode: Int, inputDeviceId: Int, outputDeviceId: Int): Boolean
+    private external fun nativeAaudioStop()
+    private external fun nativeAaudioSyncParams(
+        gainLin: Float,
+        hpfEn: Boolean, eqEn: Boolean,
+        clarityEn: Boolean, clarityAmt: Float,
+        gateEn: Boolean, gateThr: Float,
+        deEssEn: Boolean, deEssAmt: Float,
+        compEn: Boolean, compThrDb: Float, compRatio: Float, compMakeupDb: Float,
+        vocalGain: Float, vocalPan: Float,
+        masterGainL: Float, masterGainR: Float,
+        reverbSend: Float, reverbMix: Float, reverbRoom: Float,
+        echoSend: Float, echoMix: Float, echoFeedback: Float, echoDelayMs: Float
+    )
+    private external fun nativeAaudioGetTelemetry(outArr: FloatArray)
 }

@@ -381,7 +381,7 @@ class MainActivity : Activity() {
                 masterMeterR?.updateLevel(mR, muted = (!ch0Audible && !ch1Audible && !ch2Audible))
 
                 val gateClosed = engine.vocalGateClosed || !ch0Audible
-                gateBadge.text = if (!ch0Audible) "MIC: MUTE" else if (gateClosed) "GATE: MUTE" else "GATE: OPEN"
+                gateBadge.text = if (!ch0Audible) "M:MUTE" else if (gateClosed) "G:MUTE" else "G:OPEN"
                 gateBadge.setTextColor(if (gateClosed) amberColor else emeraldColor)
                 gateBadge.background = cardBg(slotBg, if (gateClosed) amberColor else emeraldColor, 6, 1)
             } else {
@@ -391,7 +391,7 @@ class MainActivity : Activity() {
                 channelMeters.getOrNull(2)?.updateLevel(0f, muted = !ch2Audible)
                 masterMeterL?.updateLevel((smoothMusicLevel * engine.masterGainL).coerceIn(0f, 1f), muted = !ch1Audible)
                 masterMeterR?.updateLevel((smoothMusicLevel * engine.masterGainR).coerceIn(0f, 1f), muted = !ch1Audible)
-                gateBadge.text = if (!ch0Audible) "MIC: MUTE" else "GATE: —"
+                gateBadge.text = if (!ch0Audible) "M:MUTE" else "G:—"
                 gateBadge.setTextColor(if (!ch0Audible) redColor else mutedText)
                 gateBadge.background = cardBg(slotBg, if (!ch0Audible) redColor else borderColor, 6, 1)
             }
@@ -542,20 +542,20 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setBackgroundColor(surfaceColor)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(6), dp(6), dp(6), dp(6))
         }
         val logo = ImageView(this).apply {
             setImageResource(R.drawable.splash_emblem)
             scaleType = ImageView.ScaleType.CENTER_CROP
             setOnClickListener { playSplash(true) }
         }
-        topbar.addView(logo, LinearLayout.LayoutParams(dp(34), dp(34)).apply { rightMargin = dp(8) })
+        topbar.addView(logo, LinearLayout.LayoutParams(dp(28), dp(28)).apply { rightMargin = dp(5) })
 
         val brandCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        brandCol.addView(createBrandWordmark(14.5f, 0.12f, Gravity.START))
+        brandCol.addView(createBrandWordmark(13.5f, 0.06f, Gravity.START))
         val stRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
@@ -567,7 +567,8 @@ class MainActivity : Activity() {
         val khz = if (engine.sampleRate == 48000) "48 kHz" else "${engine.sampleRate / 1000.0} kHz"
         statusText = TextView(this).apply {
             text = "STANDBY • $khz"
-            textSize = 9.5f
+            textSize = 8f
+            maxLines = 1
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(mutedText)
         }
@@ -576,8 +577,8 @@ class MainActivity : Activity() {
         topbar.addView(brandCol)
 
         gateBadge = TextView(this).apply {
-            text = "GATE: —"
-            textSize = 9.5f
+            text = "G:—"
+            textSize = 8f
             typeface = Typeface.MONOSPACE
             setTextColor(mutedText)
             background = cardBg(slotBg, borderColor, 6, 1)
@@ -935,7 +936,11 @@ class MainActivity : Activity() {
         }
         aboutCard.addView(makePanelTitle("TENTANG GLADMIX", accentColor))
         aboutCard.addView(TextView(this).apply {
-            text = if (engine.isNativeDspActive) "DSP & EQ ENGINE: NATIVE C++ (AKTIF)" else "DSP & EQ ENGINE: KOTLIN FALLBACK"
+            text = when {
+                engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (LOW-LATENCY)"
+                engine.isNativeDspActive -> "DSP & EQ ENGINE: NATIVE C++ (AKTIF)"
+                else -> "DSP & EQ ENGINE: KOTLIN FALLBACK"
+            }
             textSize = 9.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(if (engine.isNativeDspActive) emeraldColor else amberColor)
@@ -1843,8 +1848,8 @@ class MainActivity : Activity() {
             val panK = RotaryKnobView(this, if (idx == 1) "BAL" else "PAN", -100f, 100f, ch.pan * 100f, true, accent, { v ->
                 val r = v.roundToInt(); when { r == 0 -> "C"; r < 0 -> "L${-r}"; else -> "R$r" }
             }) { v, _ -> ch.pan = v / 100f }
-            kRow.addView(gainK, LinearLayout.LayoutParams(dp(52), dp(52)))
-            kRow.addView(panK, LinearLayout.LayoutParams(dp(52), dp(52)))
+            kRow.addView(gainK, LinearLayout.LayoutParams(dp(44), dp(44)))
+            kRow.addView(panK, LinearLayout.LayoutParams(dp(44), dp(44)))
             s1.addView(kRow)
             strip.addView(s1)
 
@@ -1886,7 +1891,7 @@ class MainActivity : Activity() {
                             setSlotPluginState(ch, rawName, !isSlotPluginEnabled(ch, rawName))
                         }
                     }
-                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
+                }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(20)).apply { bottomMargin = dp(1) })
             }
             when (idx) {
                 0 -> {
@@ -1929,13 +1934,13 @@ class MainActivity : Activity() {
                 val fmtEq = { v: Float -> val r = v.roundToInt(); if (r > 0) "+$r" else "$r" }
                 eqKnobs.addView(RotaryKnobView(this, "LOW", -12f, 12f, ch.eqLowDb, true, Color.parseColor("#38bdf8"), fmtEq) { v, _ ->
                     ch.eqLowDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(42), 1f))
+                }, LinearLayout.LayoutParams(0, dp(34), 1f))
                 eqKnobs.addView(RotaryKnobView(this, "MID", -12f, 12f, ch.eqMidDb, true, emeraldColor, fmtEq) { v, _ ->
                     ch.eqMidDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(42), 1f))
+                }, LinearLayout.LayoutParams(0, dp(34), 1f))
                 eqKnobs.addView(RotaryKnobView(this, "AIR", -12f, 12f, ch.eqHighDb, true, Color.parseColor("#a78bfa"), fmtEq) { v, _ ->
                     ch.eqHighDb = v; ch.eqEnabled = true; engine.syncFilters(0)
-                }, LinearLayout.LayoutParams(0, dp(42), 1f))
+                }, LinearLayout.LayoutParams(0, dp(34), 1f))
                 eqStrip.addView(eqKnobs)
                 strip.addView(eqStrip, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
                     setMargins(dp(5), dp(1), dp(5), dp(3))
@@ -1949,12 +1954,12 @@ class MainActivity : Activity() {
             }
             s3.addView(makeSecTag(if (idx == 2) "FX LEVEL" else "SENDS"))
             if (idx == 2) {
-                s3.addView(makeSendBar(sendTargets["2_0"] ?: "REV", (ch.reverbSend * 100).roundToInt(), { showSendTargetPicker("2_0") }) { ch.reverbSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar(sendTargets["2_1"] ?: "DLY", (ch.echoSend * 100).roundToInt(), { showSendTargetPicker("2_1") }) { ch.echoSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar(sendTargets["2_2"] ?: "HRM", (ch.harmonySend * 100).roundToInt(), { showSendTargetPicker("2_2") }) { ch.harmonySend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+                s3.addView(makeSendBar(sendTargets["2_0"] ?: "REV", (ch.reverbSend * 100).roundToInt(), { showSendTargetPicker("2_0") }) { ch.reverbSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
+                s3.addView(makeSendBar(sendTargets["2_1"] ?: "DLY", (ch.echoSend * 100).roundToInt(), { showSendTargetPicker("2_1") }) { ch.echoSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
+                s3.addView(makeSendBar(sendTargets["2_2"] ?: "HRM", (ch.harmonySend * 100).roundToInt(), { showSendTargetPicker("2_2") }) { ch.harmonySend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)))
             } else {
-                s3.addView(makeSendBar(sendTargets["${idx}_0"] ?: "AUX1", (ch.aux1Send * 100).roundToInt(), { showSendTargetPicker("${idx}_0") }) { ch.aux1Send = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
-                s3.addView(makeSendBar(sendTargets["${idx}_1"] ?: "AUX2", (ch.aux2FxSend * 100).roundToInt(), { showSendTargetPicker("${idx}_1") }) { ch.aux2FxSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+                s3.addView(makeSendBar(sendTargets["${idx}_0"] ?: "AUX1", (ch.aux1Send * 100).roundToInt(), { showSendTargetPicker("${idx}_0") }) { ch.aux1Send = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
+                s3.addView(makeSendBar(sendTargets["${idx}_1"] ?: "AUX2", (ch.aux2FxSend * 100).roundToInt(), { showSendTargetPicker("${idx}_1") }) { ch.aux2FxSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)))
             }
             strip.addView(s3)
 
@@ -1973,8 +1978,8 @@ class MainActivity : Activity() {
             }
             val meter = VerticalMeterView(this)
             channelMeters.add(meter)
-            fz.addView(fader, LinearLayout.LayoutParams(dp(54), dp(176)))
-            fz.addView(meter, LinearLayout.LayoutParams(dp(12), dp(164)).apply { leftMargin = dp(6) })
+            fz.addView(fader, LinearLayout.LayoutParams(dp(52), dp(128)))
+            fz.addView(meter, LinearLayout.LayoutParams(dp(12), dp(118)).apply { leftMargin = dp(6) })
             strip.addView(fz)
 
             // 5. MUTE / SOLO
@@ -2069,11 +2074,11 @@ class MainActivity : Activity() {
             es3.addView(makeSendBar(ec.send1Target, ec.send1Val, {
                 val opts = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
                 AlertDialog.Builder(this@MainActivity).setTitle("Target Send 1").setItems(opts) { _, w -> ec.send1Target = opts[w]; buildMixerStrips() }.show()
-            }) { ec.send1Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)).apply { bottomMargin = dp(2) })
+            }) { ec.send1Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
             es3.addView(makeSendBar(ec.send2Target, ec.send2Val, {
                 val opts = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
                 AlertDialog.Builder(this@MainActivity).setTitle("Target Send 2").setItems(opts) { _, w -> ec.send2Target = opts[w]; buildMixerStrips() }.show()
-            }) { ec.send2Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(22)))
+            }) { ec.send2Val = it }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)))
             estrip.addView(es3)
 
             estrip.addView(View(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))

@@ -185,6 +185,8 @@ class AudioEngine(private val context: Context) {
     private val nativeRtaBuf = FloatArray(7)
 
     val isNativeDspActive: Boolean get() = NativeDsp.isLoaded
+    @Volatile var isAaudioActive: Boolean = false
+        private set
 
     init {
         NativeDsp.init(sampleRate)
@@ -267,6 +269,53 @@ class AudioEngine(private val context: Context) {
 
     fun start(): Boolean {
         if (running.get()) return true
+
+        // v1.2.0: Try Native C++ AAudio exclusive low-latency full-duplex first
+        if (NativeDsp.isLoaded) {
+            val inDevId = preferredInputDevice?.id ?: -1
+            val outDevId = preferredOutputDevice?.id ?: -1
+            syncFilters(0)
+            if (NativeDsp.aaudioStart(sampleRate, bufferMode, inDevId, outDevId)) {
+                isAaudioActive = true
+                running.set(true)
+                val tele = FloatArray(4)
+                worker = Thread({
+                    while (running.get()) {
+                        val ch0 = channels[0]
+                        val anySolo = channels.any { it.solo }
+                        val ch0Aud = !ch0.muted && (!anySolo || ch0.solo)
+                        val preampLin = 10.0.pow((ch0.inputGainDb / 20.0)).toFloat()
+                        val vEffGain = if (ch0Aud) ch0.gain else 0f
+                        NativeDsp.aaudioSyncParams(
+                            preampLin, ch0,
+                            masterGainL, masterGainR,
+                            reverbMix, reverbRoomSize,
+                            echoMix, echoFeedback, echoDelayMs.toFloat()
+                        )
+                        if (!ch0Aud) {
+                            // Ensure muted vocal outputs silence immediately
+                            NativeDsp.aaudioSyncParams(
+                                0f, ch0,
+                                masterGainL, masterGainR,
+                                reverbMix, reverbRoomSize,
+                                echoMix, echoFeedback, echoDelayMs.toFloat()
+                            )
+                        }
+                        NativeDsp.aaudioGetTelemetry(tele)
+                        outputPeakL = max(tele[0], outputPeakL * 0.72f)
+                        outputPeakR = max(tele[1], outputPeakR * 0.72f)
+                        ch0.peakLevel = max(if (ch0Aud) tele[2] else 0f, ch0.peakLevel * 0.72f)
+                        if (tele[3] > 0.5f) estimatedLatencyMs = tele[3].toInt()
+                        compGainReductionDb = NativeDsp.getCompGrDb()
+                        vocalGateClosed = NativeDsp.isGateClosed()
+                        NativeDsp.getRtaLevels(rtaLevels)
+                        try { Thread.sleep(16) } catch (_: InterruptedException) { break }
+                    }
+                }, "GladmixAaudioSync").apply { start() }
+                return true
+            }
+        }
+        isAaudioActive = false
 
         val inMin = AudioRecord.getMinBufferSize(
             sampleRate, AudioFormat.CHANNEL_IN_MONO, AudioFormat.ENCODING_PCM_16BIT
@@ -583,6 +632,10 @@ class AudioEngine(private val context: Context) {
         running.set(false)
         try { worker?.join(600) } catch (_: InterruptedException) {}
         worker = null
+        if (isAaudioActive) {
+            NativeDsp.aaudioStop()
+            isAaudioActive = false
+        }
         try { recorder?.stop() } catch (_: Exception) {}
         try {
             player?.pause()
