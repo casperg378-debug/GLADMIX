@@ -2629,14 +2629,15 @@ class MainActivity : Activity() {
         } catch (_: Throwable) {}
     }
 
+    private fun refreshAll() {
+        buildFxTab()
+        buildMixerStrips()
+    }
+
     private fun buildFxTab() {
         initSfxPool()
         val ch0 = engine.channels[0]
         val fx = engine.channels[2]
-        val refreshAll = {
-            buildFxTab()
-            buildMixerStrips()
-        }
 
         // Card 1: FX & HARMONY — only wet effects + harmony (EQ stays in MIXER tab)
         vocalFxGrid.removeAllViews()
