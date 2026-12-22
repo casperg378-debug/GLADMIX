@@ -2232,7 +2232,7 @@ class MainActivity : Activity() {
         val eqCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(surfaceColor, borderColor, 10, 1)
-            setPadding(dp(10), dp(8), dp(10), dp(8))
+            setPadding(dp(8), dp(5), dp(8), dp(5))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
@@ -2313,11 +2313,11 @@ class MainActivity : Activity() {
 
         val localTitle = TextView(this).apply {
             text = "Musik lokal (Native C++ EQ): Belum ada lagu"
-            textSize = 9.5f
+            textSize = 8.5f
             setTextColor(mutedText)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(2), dp(8), dp(2), dp(4))
+            setPadding(dp(2), dp(4), dp(2), dp(2))
         }
         localMusicTitleTv = localTitle
         eqCard.addView(localTitle)
@@ -2335,12 +2335,35 @@ class MainActivity : Activity() {
             localPlayBtn?.text = "PLAY"
             localMusicTitleTv?.text = "Musik lokal dihentikan"
         }
-        pickBtn.textSize = 8.5f; playPauseBtn.textSize = 8.5f; stopLocalBtn.textSize = 8.5f
-        localRow.addView(pickBtn, LinearLayout.LayoutParams(0, dp(32), 1.4f).apply { rightMargin = dp(4) })
-        localRow.addView(playPauseBtn, LinearLayout.LayoutParams(0, dp(32), 1f).apply { rightMargin = dp(4) })
-        localRow.addView(stopLocalBtn, LinearLayout.LayoutParams(0, dp(32), 1f))
+        pickBtn.textSize = 8f; playPauseBtn.textSize = 8f; stopLocalBtn.textSize = 8f
+        localRow.addView(pickBtn, LinearLayout.LayoutParams(0, dp(27), 1.4f).apply { rightMargin = dp(4) })
+        localRow.addView(playPauseBtn, LinearLayout.LayoutParams(0, dp(27), 1f).apply { rightMargin = dp(4) })
+        localRow.addView(stopLocalBtn, LinearLayout.LayoutParams(0, dp(27), 1f))
         eqCard.addView(localRow)
         col.addView(eqCard)
+
+        // Keep topbar pinned and YouTube WebView roomy when soft keyboard opens
+        var lastKbOpen = false
+        col.viewTreeObserver.addOnGlobalLayoutListener {
+            if (!col.isShown) return@addOnGlobalLayoutListener
+            val rect = android.graphics.Rect()
+            col.rootView.getWindowVisibleDisplayFrame(rect)
+            val screenH = col.rootView.height
+            if (screenH <= 0) return@addOnGlobalLayoutListener
+            val kbOpen = (screenH - rect.bottom) > (screenH * 0.16f)
+            if (kbOpen != lastKbOpen) {
+                lastKbOpen = kbOpen
+                if (kbOpen) {
+                    eqCard.visibility = View.GONE
+                    headerTv.visibility = View.GONE
+                    inputRow.visibility = if (ytInput.hasFocus()) View.VISIBLE else View.GONE
+                } else {
+                    eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                    headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                    inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                }
+            }
+        }
 
         return col
     }
