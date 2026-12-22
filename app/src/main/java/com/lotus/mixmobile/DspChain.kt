@@ -443,12 +443,17 @@ class VocalHarmony(sampleRate: Int) {
  * - 3 series all-pass diffusers for silky, non-metallic tail density
  * - Tail HPF (~180 Hz) prevents low-end muddiness
  */
-class VocalReverb(sampleRate: Int, stereoSpreadSamples: Int = 0) {
+class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
+    companion object {
+        val MODE_LABELS = arrayOf("ROOM", "HALL", "PLATE", "BRIGHT ROOM")
+        val MODE_SHORT = arrayOf("ROOM", "HALL", "PLATE", "BRIGHT")
+    }
     private val scale = sampleRate / 44100.0f
-    private val preDelayBuf = FloatArray((sampleRate * 0.045f).toInt().coerceAtLeast(256))
-    private val preDelaySamples = (sampleRate * 0.022f).toInt().coerceIn(1, preDelayBuf.size - 1)
+    private val preDelayBuf = FloatArray((sampleRate * 0.085f).toInt().coerceAtLeast(512))
     private var preIdx = 0
     private val tailHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 180f, 0.707f) }
+    private val tailAir = BiquadFilter().apply { setHighShelf(sampleRate.toFloat(), 5200f, 0.0f, 0.707f) }
+    private var lastMode = 0
 
     private class Comb(size: Int) {
         val buffer = FloatArray(size.coerceAtLeast(32))
@@ -506,12 +511,42 @@ class VocalReverb(sampleRate: Int, stereoSpreadSamples: Int = 0) {
         preDelayBuf.fill(0f)
         preIdx = 0
         tailHp.reset()
+        tailAir.reset()
         combs.forEach { it.clear() }
         allPasses.forEach { it.clear() }
     }
 
-    fun process(input: Float, roomSize: Float): Float {
-        // Pre-delay line for crystal-clear vocal separation
+    fun process(input: Float, roomSize: Float, mode: Int = 0): Float {
+        val m = mode.coerceIn(0, 3)
+        if (m != lastMode) {
+            lastMode = m
+            when (m) {
+                0 -> { // ROOM — natural warm studio room
+                    tailHp.setHighPass(sampleRate.toFloat(), 180f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 5200f, 0.0f, 0.707f)
+                }
+                1 -> { // HALL — big lush concert hall tail
+                    tailHp.setHighPass(sampleRate.toFloat(), 150f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 6000f, -1.6f, 0.707f)
+                }
+                2 -> { // PLATE — dense silky studio plate
+                    tailHp.setHighPass(sampleRate.toFloat(), 240f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 5500f, 2.8f, 0.707f)
+                }
+                else -> { // BRIGHT ROOM — airy bright vocal room
+                    tailHp.setHighPass(sampleRate.toFloat(), 220f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 4800f, 4.5f, 0.707f)
+                }
+            }
+        }
+
+        val preDelayMs = when (m) {
+            0 -> 18f
+            1 -> 48f
+            2 -> 8f
+            else -> 24f
+        }
+        val preDelaySamples = (sampleRate * (preDelayMs / 1000f)).toInt().coerceIn(1, preDelayBuf.size - 1)
         var rd = preIdx - preDelaySamples
         if (rd < 0) rd += preDelayBuf.size
         val preOut = preDelayBuf[rd]
@@ -519,18 +554,90 @@ class VocalReverb(sampleRate: Int, stereoSpreadSamples: Int = 0) {
         if (++preIdx >= preDelayBuf.size) preIdx = 0
 
         val rs = roomSize.coerceIn(0f, 1f)
-        val feedback = (0.58f + rs * 0.30f).coerceIn(0.45f, 0.89f)
-        val damp = (0.44f - rs * 0.14f).coerceIn(0.24f, 0.50f)
-        val scaledIn = preOut * 0.16f
+        val feedback = when (m) {
+            0 -> (0.58f + rs * 0.26f).coerceIn(0.45f, 0.86f)
+            1 -> (0.72f + rs * 0.23f).coerceIn(0.60f, 0.95f)
+            2 -> (0.68f + rs * 0.24f).coerceIn(0.55f, 0.93f)
+            else -> (0.60f + rs * 0.26f).coerceIn(0.48f, 0.88f)
+        }
+        val damp = when (m) {
+            0 -> (0.44f - rs * 0.12f).coerceIn(0.24f, 0.50f)
+            1 -> (0.36f - rs * 0.10f).coerceIn(0.18f, 0.44f)
+            2 -> (0.26f - rs * 0.08f).coerceIn(0.12f, 0.34f)
+            else -> (0.18f - rs * 0.06f).coerceIn(0.08f, 0.26f)
+        }
+        val inputGain = when (m) {
+            1 -> 0.13f
+            2 -> 0.18f
+            3 -> 0.17f
+            else -> 0.16f
+        }
+        val scaledIn = preOut * inputGain
         var acc = 0f
         for (comb in combs) {
             acc += comb.process(scaledIn, feedback, damp)
         }
         var out = acc
+        val apCoeff = if (m == 2) 0.58f else 0.50f
         for (ap in allPasses) {
-            out = ap.process(out, 0.5f)
+            out = ap.process(out, apCoeff)
         }
-        return softLimitSample(tailHp.process(out))
+        return softLimitSample(tailAir.process(tailHp.process(out)))
+    }
+}
+
+/**
+ * Real-time Dynamic EQ band (sidechain peaking suppressor):
+ * Measures energy in a target frequency band and smoothly cuts harsh/muddy peaks
+ * only when they exceed thresholdDb — zero latency, low CPU, zipper-free.
+ */
+class DynamicEqBand(private val sampleRate: Int) {
+    private val sidechain = BiquadFilter()
+    private val eqFilter = BiquadFilter()
+    private var env = 0f
+    private var currentCutDb = 0f
+    private var lastFreq = -1f
+    private var lastQ = -1f
+    private var blockCounter = 0
+    private val attackCoeff = kotlin.math.exp(-1.0 / (0.004 * sampleRate)).toFloat()
+    private val releaseCoeff = kotlin.math.exp(-1.0 / (0.075 * sampleRate)).toFloat()
+
+    fun reset() {
+        sidechain.reset()
+        eqFilter.reset()
+        env = 0f
+        currentCutDb = 0f
+        blockCounter = 0
+    }
+
+    fun process(input: Float, freqHz: Float, thresholdDb: Float, maxCutDb: Float, q: Float): Float {
+        val f = freqHz.coerceIn(120f, 6500f)
+        val qv = q.coerceIn(0.7f, 4.0f)
+        if (kotlin.math.abs(f - lastFreq) > 1.0f || kotlin.math.abs(qv - lastQ) > 0.05f) {
+            lastFreq = f
+            lastQ = qv
+            // Band-pass approximation using high-pass + low-pass behavior via peaking focus
+            sidechain.setPeaking(sampleRate.toFloat(), f, 12f, qv)
+            eqFilter.setPeaking(sampleRate.toFloat(), f, currentCutDb, qv)
+        }
+
+        val det = kotlin.math.abs(sidechain.process(input) - input)
+        env = if (det > env) {
+            attackCoeff * env + (1f - attackCoeff) * det
+        } else {
+            releaseCoeff * env + (1f - releaseCoeff) * det
+        }
+
+        if (++blockCounter >= 8) {
+            blockCounter = 0
+            val envDb = if (env > 1e-6f) 20f * kotlin.math.log10(env) else -96f
+            val over = (envDb - thresholdDb).coerceAtLeast(0f)
+            val targetCut = -(over * 0.65f).coerceIn(0f, maxCutDb.coerceIn(1f, 14f))
+            currentCutDb += (targetCut - currentCutDb) * 0.25f
+            eqFilter.setPeaking(sampleRate.toFloat(), f, currentCutDb, qv)
+        }
+
+        return eqFilter.process(input)
     }
 }
 

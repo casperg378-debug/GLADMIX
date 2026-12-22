@@ -76,6 +76,9 @@ class MainActivity : Activity() {
         }
     }
     private lateinit var splashEmblem: ImageView
+    private lateinit var midiController: MidiControllerManager
+    private var midiStatusTv: TextView? = null
+    private var midiLastTv: TextView? = null
     private lateinit var statusLed: View
     private lateinit var statusText: TextView
     private lateinit var gateBadge: TextView
@@ -489,6 +492,7 @@ class MainActivity : Activity() {
     }
 
     override fun onDestroy() {
+        try { if (::midiController.isInitialized) midiController.stop() } catch (_: Throwable) {}
         uiHandler.removeCallbacksAndMessages(null)
         engine.stop()
         try { MixerService.stop(this) } catch (_: Exception) {}
@@ -875,6 +879,49 @@ class MainActivity : Activity() {
         sfxCfgCard.addView(sfxActRow)
         pCol.addView(sfxCfgCard)
 
+        // Card 3B: MIDI CONTROLLER (M-VAVE SMC-Mixer / USB MIDI / Bluetooth MIDI)
+        val midiCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 12, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(10))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                bottomMargin = dp(8)
+            }
+        }
+        midiCard.addView(makePanelTitle("MIDI CONTROLLER (M-VAVE SMC / USB / BT)", indigoColor))
+        val initNames = if (::midiController.isInitialized) midiController.getConnectedDeviceNames() else emptyList()
+        val mStatTv = TextView(this).apply {
+            text = if (initNames.isEmpty()) "STATUS: BELUM ADA PERANGKAT MIDI" else "TERHUBUNG: ${initNames.joinToString(", ")}"
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (initNames.isEmpty()) mutedText else emeraldColor)
+            setPadding(0, dp(4), 0, dp(2))
+        }
+        midiStatusTv = mStatTv
+        midiCard.addView(mStatTv)
+        val mLastTv = TextView(this).apply {
+            text = "Colok USB-C MIDI atau pasangkan Bluetooth MIDI (M-VAVE SMC-Mixer), lalu tekan MIDI LEARN."
+            textSize = 9.5f
+            setTextColor(mutedText)
+            setPadding(0, 0, 0, dp(6))
+        }
+        midiLastTv = mLastTv
+        midiCard.addView(mLastTv)
+        val midiBtnRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        midiBtnRow.addView(makePillBtn("SCAN MIDI", false, cyanColor) {
+            midiController.scanAndConnect()
+            Toast.makeText(this, "Memindai perangkat MIDI...", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(5) })
+        midiBtnRow.addView(makePillBtn("MIDI LEARN", true, indigoColor) {
+            showMidiLearnDialog()
+        }, LinearLayout.LayoutParams(0, dp(36), 1.15f).apply { rightMargin = dp(5) })
+        midiBtnRow.addView(makePillBtn("RESET", false, amberColor) {
+            midiController.clearAllBindings()
+            Toast.makeText(this, "Mapping MIDI direset", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(0, dp(36), 0.7f))
+        midiCard.addView(midiBtnRow)
+        pCol.addView(midiCard)
+
         // Card 4: PRESET CEPAT & RESET
         val qPresetCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -1019,6 +1066,23 @@ class MainActivity : Activity() {
         frame.addView(app)
 
         // ==================== SPLASH OVERLAY ====================
+        midiController = MidiControllerManager(
+            context = this,
+            onControlAction = { key, norm, _ -> applyMidiAction(key, norm) },
+            onStatusChanged = { names ->
+                midiStatusTv?.text = if (names.isEmpty()) {
+                    "STATUS: BELUM ADA PERANGKAT MIDI"
+                } else {
+                    "TERHUBUNG: ${names.joinToString(", ")}"
+                }
+                midiStatusTv?.setTextColor(if (names.isEmpty()) mutedText else emeraldColor)
+            },
+            onMidiActivity = { summary ->
+                midiLastTv?.text = "MIDI masuk: $summary"
+            }
+        )
+        midiController.start()
+
         splashOverlay = buildSplashOverlay()
         frame.addView(splashOverlay, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
 
@@ -1123,6 +1187,8 @@ class MainActivity : Activity() {
 
     private val pluginCatalog = arrayOf(
         "Pro EQ 7-Band",
+        "Graphic EQ 7-Band",
+        "Dynamic EQ",
         "Ping Pong Delay",
         "Chorus",
         "Stereo Widener",
@@ -1140,6 +1206,8 @@ class MainActivity : Activity() {
     private fun setSlotPluginState(ch: ChannelState, name: String, enabled: Boolean) {
         val l = name.lowercase()
         when {
+            l.contains("dyn") -> ch.dynEqEnabled = enabled
+            l.contains("dyn") -> ch.dynEqEnabled
             l.contains("eq") -> ch.eqEnabled = enabled
             l.contains("ping") -> ch.pingPongEnabled = enabled
             l.contains("chorus") -> ch.chorusEnabled = enabled
@@ -1209,7 +1277,13 @@ class MainActivity : Activity() {
         }
         val lower = currentName.lowercase()
 
-        if (lower.contains("eq")) {
+        if (lower.contains("graphic")) {
+            showGraphicEqDialog(safeIdx)
+            return
+        }
+        if (lower.contains("dyn")) {
+            // Fall through to dedicated Dynamic EQ sliders below
+        } else if (lower.contains("eq")) {
             showVisualEqDialog(safeIdx, slotKey, currentName)
             return
         }
@@ -1266,9 +1340,50 @@ class MainActivity : Activity() {
                 addSliderRow("Ratio", 10, 80, (ch.compRatio * 10f).roundToInt(), { String.format("%.1f:1", it / 10f) }) { ch.compRatio = it / 10f }
                 addSliderRow("Makeup Gain", 0, 12, ch.compMakeupDb.roundToInt(), { "+$it dB" }) { ch.compMakeupDb = it.toFloat() }
             }
+            lower.contains("dyn") -> {
+                box.addView(TextView(this).apply {
+                    text = "Dynamic EQ — Potong frekuensi muddy/tajam otomatis saat vokal keras"
+                    textSize = 10.5f; setTextColor(cyanColor); setPadding(0, dp(2), 0, dp(6))
+                })
+                val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val targets = listOf(
+                    "MUD" to 280f, "BOX" to 500f, "NASAL" to 1200f, "HARSH" to 3500f, "SIB" to 6200f
+                )
+                targets.forEachIndexed { idx, (lbl, fHz) ->
+                    presetRow.addView(makePillBtn(lbl, kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f, cyanColor) {
+                        ch.dynEqFreqHz = fHz
+                        ch.dynEqEnabled = true
+                        showPluginSlotDialog(safeIdx, slotKey, currentName, true, toggleAction)
+                    }, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < targets.lastIndex) rightMargin = dp(3) })
+                }
+                box.addView(presetRow)
+                addSliderRow("Frekuensi Target", 120, 6500, ch.dynEqFreqHz.roundToInt(), { "$it Hz" }) { ch.dynEqFreqHz = it.toFloat() }
+                addSliderRow("Threshold", -40, 0, ch.dynEqThresholdDb.roundToInt(), { "$it dB" }) { ch.dynEqThresholdDb = it.toFloat() }
+                addSliderRow("Max Dynamic Cut", 1, 14, ch.dynEqMaxCutDb.roundToInt(), { "-$it dB" }) { ch.dynEqMaxCutDb = it.toFloat() }
+                addSliderRow("Q / Lebar Band", 7, 40, (ch.dynEqQ * 10f).roundToInt(), { String.format("%.1f", it / 10f) }) { ch.dynEqQ = it / 10f }
+            }
             lower.contains("reverb") -> {
+                box.addView(TextView(this).apply {
+                    text = "Pilih Karakter Ruang Reverb"
+                    textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(emeraldColor); setPadding(0, dp(2), 0, dp(6))
+                })
+                val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                VocalReverb.MODE_LABELS.forEachIndexed { idx, label ->
+                    val active = engine.reverbMode == idx
+                    val btn = makePillBtn(label, active, emeraldColor) {
+                        engine.reverbMode = idx
+                        fxBusStateRef().reverbEnabled = true
+                        refreshAll()
+                        showPluginSlotDialog(safeIdx, slotKey, currentName, true, toggleAction)
+                    }
+                    btn.textSize = 9.5f
+                    modeRow.addView(btn, LinearLayout.LayoutParams(0, dp(32), 1f).apply {
+                        if (idx < VocalReverb.MODE_LABELS.lastIndex) rightMargin = dp(3)
+                    })
+                }
+                box.addView(modeRow)
                 addSliderRow("Reverb Mix", 0, 100, (engine.reverbMix * 100f).roundToInt(), { "$it%" }) { engine.reverbMix = it / 100f }
-                addSliderRow("Room Size", 10, 100, (engine.reverbRoomSize * 100f).roundToInt(), { "$it%" }) { engine.reverbRoomSize = it / 100f }
+                addSliderRow("Room Size / Decay", 10, 100, (engine.reverbRoomSize * 100f).roundToInt(), { "$it%" }) { engine.reverbRoomSize = it / 100f }
             }
             lower.contains("ping") -> {
                 addSliderRow("Ping-Pong Mix", 0, 100, (engine.pingPongMix * 100f).roundToInt(), { "$it%" }) { engine.pingPongMix = it / 100f }
@@ -1439,6 +1554,169 @@ class MainActivity : Activity() {
                     else -> showVisualEqDialog(0)
                 }
             }.setNegativeButton("Tutup", null).show()
+    }
+
+    private fun applyMidiAction(key: String, norm: Float) {
+        val ch0 = engine.channels[0]
+        val ch1 = engine.channels[1]
+        val fx = engine.channels[2]
+        when (key) {
+            "vocal_fader" -> { ch0.gain = norm * 1.8f; refreshAll() }
+            "music_fader" -> { ch1.gain = norm * 1.8f; refreshAll() }
+            "fx_fader" -> { fx.gain = norm * 1.8f; refreshAll() }
+            "master_l" -> { engine.masterGainL = norm * 2.0f; refreshAll() }
+            "master_r" -> { engine.masterGainR = norm * 2.0f; refreshAll() }
+            "vocal_gain" -> { ch0.inputGainDb = -12f + norm * 48f; refreshAll() }
+            "reverb_mix" -> { engine.reverbMix = norm; refreshAll() }
+            "delay_mix" -> { engine.echoMix = norm; refreshAll() }
+            "harmony_mix" -> { engine.harmonyMix = norm; refreshAll() }
+            "mute_vocal" -> { ch0.muted = !ch0.muted; refreshAll() }
+            "mute_music" -> { ch1.muted = !ch1.muted; refreshAll() }
+            "toggle_reverb" -> { fx.reverbEnabled = !fx.reverbEnabled; refreshAll() }
+            "toggle_delay" -> { fx.delayEnabled = !fx.delayEnabled; refreshAll() }
+            "toggle_harmony" -> {
+                val next = !(ch0.harmonyEnabled && fx.harmonyEnabled)
+                ch0.harmonyEnabled = next; fx.harmonyEnabled = next
+                refreshAll()
+            }
+            "pad_1", "pad_2", "pad_3", "pad_4", "pad_5", "pad_6", "pad_7", "pad_8" -> {
+                playSfxPad(key.removePrefix("pad_"))
+            }
+        }
+    }
+
+    private fun showMidiLearnDialog() {
+        val targets = MidiControllerManager.TARGETS
+        val labels = Array(targets.size) { i ->
+            val t = targets[i]
+            val bind = midiController.getBinding(t.key)?.label() ?: "Belum diatur"
+            "${t.label}  —  [$bind]"
+        }
+        AlertDialog.Builder(this)
+            .setTitle("MIDI Learn • Pilih Kontrol")
+            .setItems(labels) { _, idx ->
+                val target = targets[idx]
+                val waitDialog = AlertDialog.Builder(this)
+                    .setTitle("Menunggu Sinyal MIDI...")
+                    .setMessage("Gerakkan fader, putar knob, atau tekan tombol di M-VAVE SMC-Mixer untuk:\n\n${target.label}")
+                    .setNegativeButton("Batal") { _, _ -> midiController.cancelLearn() }
+                    .setOnCancelListener { midiController.cancelLearn() }
+                    .show()
+                midiController.startLearn(target.key) { _, binding ->
+                    try { waitDialog.dismiss() } catch (_: Throwable) {}
+                    Toast.makeText(this, "Tersimpan: ${target.label} → ${binding.label()}", Toast.LENGTH_SHORT).show()
+                    showMidiLearnDialog()
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun fxBusStateRef(): ChannelState = engine.channels[2]
+
+    private fun showGraphicEqDialog(chIdx: Int) {
+        val safeIdx = chIdx.coerceIn(0, engine.channels.size - 1)
+        val ch = engine.channels[safeIdx]
+        val bands = arrayOf("60", "140", "380", "1k", "2.4k", "4.5k", "10k")
+        val gains = ch.getEqGains().copyOf()
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(12), dp(10), dp(12), dp(6))
+        }
+        val infoTv = TextView(this).apply {
+            text = "7-Band Graphic EQ • ${ch.name} (Real-Time)"
+            textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor)
+            setPadding(0, 0, 0, dp(6))
+        }
+        root.addView(infoTv)
+
+        val faderRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(dp(4), dp(4), dp(4), dp(6))
+        }
+        val valLabels = ArrayList<TextView>()
+        val faderViews = ArrayList<VerticalFaderView>()
+
+        bands.forEachIndexed { idx, freqLbl ->
+            val col = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER_HORIZONTAL
+            }
+            val valTv = TextView(this).apply {
+                val g = gains[idx]
+                text = if (g > 0.05f) "+${g.roundToInt()}" else "${g.roundToInt()}"
+                textSize = 9.5f; typeface = Typeface.MONOSPACE; setTextColor(accentColor)
+                gravity = Gravity.CENTER
+            }
+            valLabels.add(valTv)
+            val fader = VerticalFaderView(
+                context = this,
+                minValue = -15f,
+                maxValue = 15f,
+                defaultValue = 0f,
+                accentColor = cyanColor,
+                valueFormatter = { v -> if (v > 0.05f) "+${v.roundToInt()}dB" else "${v.roundToInt()}dB" },
+                onValueChanged = { db, _ ->
+                    gains[idx] = db
+                    valTv.text = if (db > 0.05f) "+${db.roundToInt()}" else "${db.roundToInt()}"
+                    ch.setEqArrays(gains, null, null)
+                    ch.eqEnabled = true
+                    if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+                }
+            )
+            fader.value = gains[idx]
+            faderViews.add(fader)
+            val freqTv = TextView(this).apply {
+                text = freqLbl
+                textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+                gravity = Gravity.CENTER
+                setPadding(0, dp(3), 0, 0)
+            }
+            col.addView(valTv)
+            col.addView(fader, LinearLayout.LayoutParams(dp(34), dp(165)))
+            col.addView(freqTv)
+            faderRow.addView(col, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        root.addView(faderRow)
+
+        val presetRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val geqPresets = listOf(
+            "FLAT" to floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f),
+            "CLEAR" to floatArrayOf(-2f, -1f, -2f, 1f, 3f, 4f, 3f),
+            "WARM" to floatArrayOf(2f, 4f, 1f, 0f, 1f, 2f, 1f),
+            "BRIGHT" to floatArrayOf(-1f, 0f, -1f, 1f, 3f, 5f, 6f),
+            "DANGDUT" to floatArrayOf(2f, 2f, -2f, 2f, 4f, 3f, 2f)
+        )
+        geqPresets.forEachIndexed { idx, (name, arr) ->
+            presetRow.addView(makePillBtn(name, false, emeraldColor) {
+                for (i in 0 until 7) {
+                    gains[i] = arr[i]
+                    faderViews[i].value = arr[i]
+                    valLabels[i].text = if (arr[i] > 0.05f) "+${arr[i].roundToInt()}" else "${arr[i].roundToInt()}"
+                }
+                ch.setEqArrays(gains, null, null)
+                ch.eqEnabled = true
+                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+            }, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < geqPresets.lastIndex) rightMargin = dp(3) })
+        }
+        root.addView(presetRow)
+
+        AlertDialog.Builder(this)
+            .setTitle("Graphic EQ 7-Band • ${ch.name}")
+            .setView(root)
+            .setPositiveButton("Selesai") { _, _ -> refreshAll() }
+            .setNeutralButton("Parametric EQ") { _, _ -> showVisualEqDialog(safeIdx) }
+            .setNegativeButton("Reset 0 dB") { _, _ ->
+                ch.setEqArrays(FloatArray(7) { 0f }, null, null)
+                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+                refreshAll()
+            }
+            .show()
     }
 
     private fun showVisualEqDialog(chIdx: Int, slotKey: String = "0_eq", currentName: String = "Pro EQ 7-Band") {
@@ -2374,7 +2652,7 @@ class MainActivity : Activity() {
             onEdit = { showPluginSlotDialog(0, "0_s7", "Harmony", ch0.harmonyEnabled) { ch0.harmonyEnabled = !ch0.harmonyEnabled; fx.harmonyEnabled = ch0.harmonyEnabled; refreshAll() } }
         )
         val fRev = makeFxToggleTile(
-            "REVERB", "MIX ${(engine.reverbMix * 100).roundToInt()}%", fx.reverbEnabled, emeraldColor,
+            "REVERB", "${VocalReverb.MODE_SHORT.getOrElse(engine.reverbMode) { "ROOM" }} • ${(engine.reverbMix * 100).roundToInt()}%", fx.reverbEnabled, emeraldColor,
             onToggle = { fx.reverbEnabled = !fx.reverbEnabled; refreshAll() },
             onEdit = { showPluginSlotDialog(2, "2_s1", "Reverb", fx.reverbEnabled) { fx.reverbEnabled = !fx.reverbEnabled; refreshAll() } }
         )
@@ -2504,48 +2782,70 @@ class MainActivity : Activity() {
             topMargin = dp(8)
         })
 
-        // Card 2: SOUND PAD (4 columns x 2 rows — clean numeric pads 1..8)
+        // Card 2: SOUND PAD (MPC/MIDI controller style — 4x2 = 8 neon-violet pads PAD1..PAD8)
         sfxPadGrid.removeAllViews()
-        val padColors = listOf(
-            "#f59e0b", "#36c98e", "#38bdf8", "#f472b6",
-            "#a78bfa", "#fb923c", "#ef4444", "#2dd4bf"
-        )
+        val padIdleFill = Color.parseColor("#111520")
+        val padIdleStroke = Color.parseColor("#6D4AA8")
+        val padHitFill = Color.parseColor("#2E1A4D")
+        val padHitStroke = Color.parseColor("#C084FC")
+        val padTextCol = Color.parseColor("#E2E8F0")
+        val padTagCol = Color.parseColor("#7C6FA6")
         (1..8).toList().chunked(4).forEachIndexed { rowIdx, chunk ->
             val row = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
             }
             chunk.forEachIndexed { colIdx, num ->
-                val pColor = Color.parseColor(padColors[num - 1])
                 val key = num.toString()
+                val cell = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                }
+                // Tiny top-left hardware label "PAD1".."PAD8" above each pad
+                cell.addView(TextView(this).apply {
+                    text = "PAD$num"
+                    textSize = 8.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(mutedText)
+                    setPadding(dp(2), 0, 0, dp(2))
+                })
                 val pad = LinearLayout(this).apply {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
-                    background = cardBg(Color.parseColor("#101822"), borderColor, 10, 1)
-                    setPadding(dp(4), dp(18), dp(4), dp(18))
+                    background = cardBg(padIdleFill, padIdleStroke, 7, 1)
+                    setPadding(dp(6), dp(14), dp(6), dp(14))
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
-                        background = cardBg(Color.parseColor("#1a2d40"), pColor, 10, 2)
+                        background = cardBg(padHitFill, padHitStroke, 7, 2)
                         if (hapticEnabled) performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         playSfxPad(key)
                         uiHandler.postDelayed({
-                            background = cardBg(Color.parseColor("#101822"), borderColor, 10, 1)
-                        }, 260L)
+                            background = cardBg(padIdleFill, padIdleStroke, 7, 1)
+                        }, 240L)
                     }
                 }
                 pad.addView(TextView(this).apply {
-                    text = key
-                    textSize = 22f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(Color.WHITE)
-                    gravity = Gravity.CENTER
+                    text = "SFX $num"
+                    textSize = 7.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(padTagCol)
+                    gravity = Gravity.START
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
                 })
-                row.addView(pad, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
-                    if (colIdx < 3) rightMargin = dp(6)
+                pad.addView(TextView(this).apply {
+                    text = key
+                    textSize = 20f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(padTextCol)
+                    gravity = Gravity.CENTER
+                    setPadding(0, dp(2), 0, dp(2))
+                })
+                cell.addView(pad, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+                row.addView(cell, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                    if (colIdx < 3) rightMargin = dp(7)
                 })
             }
             sfxPadGrid.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
-                if (rowIdx == 0) bottomMargin = dp(6)
+                if (rowIdx == 0) bottomMargin = dp(9)
             })
         }
     }
@@ -2881,6 +3181,17 @@ class MainActivity : Activity() {
         }
         centerCol.addView(splashWordmark)
 
+        centerCol.addView(TextView(this@MainActivity).apply {
+            text = "MIX YOUR VOICE - MIX YOUR LIVE"
+            textSize = 9.5f
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            letterSpacing = 0.22f
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+            setTextColor(Color.parseColor("#94d8f8"))
+            setPadding(dp(8), dp(6), dp(8), 0)
+        })
+
         val scanTrack = View(this@MainActivity).apply {
             background = GradientDrawable(
                 GradientDrawable.Orientation.LEFT_RIGHT,
@@ -3169,11 +3480,17 @@ class MainActivity : Activity() {
             prefs.putBoolean("ch_${idx}_compEn", ch.compEnabled)
             prefs.putBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
             prefs.putBoolean("ch_${idx}_revEn", ch.reverbEnabled)
+            prefs.putBoolean("ch_${idx}_dynEn", ch.dynEqEnabled)
+            prefs.putFloat("ch_${idx}_dynFreq", ch.dynEqFreqHz)
+            prefs.putFloat("ch_${idx}_dynThr", ch.dynEqThresholdDb)
+            prefs.putFloat("ch_${idx}_dynCut", ch.dynEqMaxCutDb)
+            prefs.putFloat("ch_${idx}_dynQ", ch.dynEqQ)
             prefs.putBoolean("ch_${idx}_dlyEn", ch.delayEnabled)
         }
         prefs.putFloat("m_gainL", engine.masterGainL)
         prefs.putFloat("m_gainR", engine.masterGainR)
         prefs.putFloat("m_revMix", engine.reverbMix)
+        prefs.putInt("m_revMode", engine.reverbMode)
         prefs.putFloat("m_dlyMix", engine.echoMix)
         prefs.putFloat("m_hrmMix", engine.harmonyMix)
         prefs.putInt("m_hrmMode", engine.harmonyMode)
@@ -3259,12 +3576,18 @@ class MainActivity : Activity() {
             ch.compEnabled = p.getBoolean("ch_${idx}_compEn", ch.compEnabled)
             ch.harmonyEnabled = p.getBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
             ch.reverbEnabled = p.getBoolean("ch_${idx}_revEn", ch.reverbEnabled)
+            ch.dynEqEnabled = p.getBoolean("ch_${idx}_dynEn", ch.dynEqEnabled)
+            ch.dynEqFreqHz = p.getFloat("ch_${idx}_dynFreq", ch.dynEqFreqHz)
+            ch.dynEqThresholdDb = p.getFloat("ch_${idx}_dynThr", ch.dynEqThresholdDb)
+            ch.dynEqMaxCutDb = p.getFloat("ch_${idx}_dynCut", ch.dynEqMaxCutDb)
+            ch.dynEqQ = p.getFloat("ch_${idx}_dynQ", ch.dynEqQ)
             ch.delayEnabled = p.getBoolean("ch_${idx}_dlyEn", ch.delayEnabled)
             engine.syncFilters(idx)
         }
         engine.masterGainL = p.getFloat("m_gainL", engine.masterGainL)
         engine.masterGainR = p.getFloat("m_gainR", engine.masterGainR)
         engine.reverbMix = p.getFloat("m_revMix", engine.reverbMix)
+        engine.reverbMode = p.getInt("m_revMode", engine.reverbMode).coerceIn(0, 3)
         engine.echoMix = p.getFloat("m_dlyMix", engine.echoMix)
         engine.harmonyMix = p.getFloat("m_hrmMix", engine.harmonyMix)
         engine.harmonyMode = p.getInt("m_hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)

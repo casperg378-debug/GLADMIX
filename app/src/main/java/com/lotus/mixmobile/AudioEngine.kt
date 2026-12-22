@@ -99,6 +99,7 @@ class AudioEngine(private val context: Context) {
 
     @Volatile var reverbMix: Float = 0.28f
     @Volatile var reverbRoomSize: Float = 0.55f
+    @Volatile var reverbMode: Int = 0 // 0=ROOM, 1=HALL, 2=PLATE, 3=BRIGHT ROOM
     @Volatile var echoMix: Float = 0.20f
     @Volatile var echoFeedback: Float = 0.32f
     @Volatile var echoDelayMs: Int = 260
@@ -164,6 +165,7 @@ class AudioEngine(private val context: Context) {
     private val gate = SmoothNoiseGate(sampleRate.toFloat())
     private val comp = VocalCompressor(sampleRate.toFloat())
     private val deEsser = VocalDeEsser(sampleRate.toFloat())
+    private val dynEqVocal = DynamicEqBand(sampleRate)
 
     // Shared FX buses
     private val harmonyFallback = VocalHarmony(sampleRate)
@@ -401,6 +403,7 @@ class AudioEngine(private val context: Context) {
                     val faderGain0 = ch0.gain
                     val revMix = reverbMix
                     val revRoom = reverbRoomSize
+                    val revMode = reverbMode
                     val dlyMix = echoMix
                     val dlyFb = echoFeedback
                     val dlyMs = echoDelayMs
@@ -482,6 +485,11 @@ class AudioEngine(private val context: Context) {
                             dryPre = softLimitSample(dryPre)
                         }
 
+                        // Dynamic EQ (real-time muddy/harsh frequency suppressor — active on both Native & Kotlin paths)
+                        if (ch0.dynEqEnabled) {
+                            dryPre = dynEqVocal.process(dryPre, ch0.dynEqFreqHz, ch0.dynEqThresholdDb, ch0.dynEqMaxCutDb, ch0.dynEqQ)
+                        }
+
                         // Apply channel fader POST-DSP (true console signal flow!)
                         val dry = dryPre * faderGain0
 
@@ -527,8 +535,8 @@ class AudioEngine(private val context: Context) {
 
                         // Shared Stereo FX Return Buses
                         val revOn = (ch0.reverbEnabled || fxBus.reverbEnabled) && revMix > 0.001f
-                        val revOutL = if (revOn) reverbL.process(revSendSumL, revRoom) * revMix else 0f
-                        val revOutR = if (revOn) reverbR.process(revSendSumR, revRoom) * revMix else 0f
+                        val revOutL = if (revOn) reverbL.process(revSendSumL, revRoom, revMode) * revMix else 0f
+                        val revOutR = if (revOn) reverbR.process(revSendSumR, revRoom, revMode) * revMix else 0f
                         val dlyOut = if ((ch0.delayEnabled || fxBus.delayEnabled) && dlyMix > 0.001f) echo.process(dlySendSum, dlyMs, dlyFb) * dlyMix else 0f
                         var ppL = 0f
                         var ppR = 0f
@@ -667,6 +675,7 @@ class AudioEngine(private val context: Context) {
         harmonyFallback.reset()
         NativeDsp.reset()
         NativeDsp.resetHarmony()
+        dynEqVocal.reset()
         reverbL.reset()
         reverbR.reset()
         echo.reset()

@@ -32,6 +32,12 @@ class ChannelState(
     @Volatile var pingPongEnabled: Boolean = false,
     @Volatile var chorusEnabled: Boolean = false,
     @Volatile var widenerEnabled: Boolean = false,
+    // Dynamic EQ (band-specific real-time suppressor/tamer)
+    @Volatile var dynEqEnabled: Boolean = false,
+    @Volatile var dynEqFreqHz: Float = 320.0f,     // 120 .. 6500 Hz
+    @Volatile var dynEqThresholdDb: Float = -18.0f,// -40 .. 0 dB
+    @Volatile var dynEqMaxCutDb: Float = 6.0f,     // 1 .. 14 dB max cut
+    @Volatile var dynEqQ: Float = 1.8f,            // 0.7 .. 4.0
     // 7-Band Pro Parametric EQ (Gains, Center Frequencies, and Q factors)
     @Volatile var eqSubDb: Float = 0.0f,         // -15 .. +15 dB (low-shelf)
     @Volatile var eqLowDb: Float = 0.0f,         // -15 .. +15 dB (warmth bell)

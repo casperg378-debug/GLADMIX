@@ -12,8 +12,11 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
- * Hardware-style vertical mixer fader with recessed groove, calibrated tick marks,
- * metallic sculpted fader cap, smooth touch dragging, and double-tap reset.
+ * Modern Digital Touch-Bar vertical mixer fader:
+ * - Slim recessed vertical track with subtle calibrated tick marks
+ * - Glowing translucent gradient fill rising from bottom (or 0 dB center for bipolar EQ)
+ * - Crisp glowing pill handle indicator bar (no bulky metallic cap)
+ * - Smooth touch dragging & double-tap reset to default
  */
 class VerticalFaderView(
     context: Context,
@@ -37,45 +40,33 @@ class VerticalFaderView(
     private var isDragging = false
     private var lastTapMs = 0L
 
-    private val groovePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(19, 28, 37)
+    private val trackBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(17, 25, 36)
     }
-    private val grooveBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(65, 85, 104)
+    private val trackBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(48, 66, 86)
         style = Paint.Style.STROKE
         strokeWidth = 1.5f
     }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val tickPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(120, 120, 130)
-        strokeWidth = 1.5f
+        strokeWidth = 1.4f
     }
-    private val capPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val capEdgePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(125, 125, 136)
+    private val pillBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(18, 28, 40)
+    }
+    private val pillRimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 2f
     }
-    private val capNotchPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(255, 232, 150)
-        strokeWidth = 3f
-    }
-    private val gripPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(24, 24, 28)
-        strokeWidth = 1.5f
-    }
+    private val pillCorePaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val valuePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(93, 180, 232)
         textAlign = Paint.Align.CENTER
         typeface = Typeface.DEFAULT_BOLD
     }
-    private val scalePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.rgb(140, 140, 150)
-        textAlign = Paint.Align.RIGHT
-    }
 
     private val rect = RectF()
-    private val capRect = RectF()
+    private val pillRect = RectF()
 
     fun setValueSilently(v: Float) {
         value = v.coerceIn(minValue, maxValue)
@@ -87,9 +78,13 @@ class VerticalFaderView(
     }
 
     private fun getTrackBounds(density: Float): Pair<Float, Float> {
-        val topPad = 20f * density
-        val bottomPad = 26f * density
+        val topPad = 14f * density
+        val bottomPad = 24f * density
         return topPad to (height - bottomPad).coerceAtLeast(topPad + 20f * density)
+    }
+
+    private fun withAlpha(color: Int, alpha: Int): Int {
+        return Color.argb(alpha.coerceIn(0, 255), Color.red(color), Color.green(color), Color.blue(color))
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -101,66 +96,96 @@ class VerticalFaderView(
         val density = resources.displayMetrics.density
         val (trackTop, trackBottom) = getTrackBounds(density)
         val trackHeight = (trackBottom - trackTop).coerceAtLeast(10f)
-        val cx = w / 2f + 4f * density
+        val cx = w / 2f
 
-        // Scale ticks & subtle dB labels
+        val barHalf = (w * 0.12f).coerceIn(4.5f * density, 7.5f * density)
+        val cornerR = barHalf
+
+        // Subtle calibrated tick marks on left & right
         val tickSteps = 10
-        scalePaint.textSize = 7.5f * density
+        val tickInner = barHalf + 5f * density
         for (i in 0..tickSteps) {
             val frac = i.toFloat() / tickSteps
             val y = trackBottom - frac * trackHeight
-            val isMajor = i == 0 || i == 5 || i == 10
-            val len = if (isMajor) 11f * density else 6f * density
-            tickPaint.color = if (i == 5) accentColor else Color.rgb(92, 92, 102)
-            canvas.drawLine(cx - 8f * density - len, y, cx - 8f * density, y, tickPaint)
-            canvas.drawLine(cx + 8f * density, y, cx + 8f * density + len, y, tickPaint)
+            val isUnity = (i == 5)
+            val isMajor = (i == 0 || i == 10 || isUnity)
+            val len = if (isUnity) 9f * density else if (isMajor) 7f * density else 4f * density
+            tickPaint.color = if (isUnity) Color.argb(170, 232, 210, 140) else Color.rgb(68, 86, 106)
+            tickPaint.strokeWidth = if (isUnity) 1.6f * density else 1.1f * density
+            canvas.drawLine(cx - tickInner - len, y, cx - tickInner, y, tickPaint)
+            canvas.drawLine(cx + tickInner, y, cx + tickInner + len, y, tickPaint)
         }
 
-        // Recessed fader groove
-        val grooveHalf = 3.5f * density
-        rect.set(cx - grooveHalf, trackTop, cx + grooveHalf, trackBottom)
-        canvas.drawRoundRect(rect, grooveHalf, grooveHalf, groovePaint)
-        canvas.drawRoundRect(rect, grooveHalf, grooveHalf, grooveBorderPaint)
+        // Slim recessed bar track
+        rect.set(cx - barHalf, trackTop, cx + barHalf, trackBottom)
+        canvas.drawRoundRect(rect, cornerR, cornerR, trackBgPaint)
+        canvas.drawRoundRect(rect, cornerR, cornerR, trackBorderPaint)
 
-        // Normalized position
+        // Normalized position & fill range (bottom-up for channel faders, center-out for bipolar EQ)
         val norm = if (maxValue > minValue) ((value - minValue) / (maxValue - minValue)).coerceIn(0f, 1f) else 0f
-        val capY = trackBottom - norm * trackHeight
+        val thumbY = trackBottom - norm * trackHeight
+        val isBipolar = minValue < 0f && maxValue > 0f
+        val anchorY = if (isBipolar) {
+            val zeroNorm = ((0f - minValue) / (maxValue - minValue)).coerceIn(0f, 1f)
+            trackBottom - zeroNorm * trackHeight
+        } else {
+            trackBottom
+        }
+        val fillTop = minOf(thumbY, anchorY)
+        val fillBottom = maxOf(thumbY, anchorY)
 
-        // Active glow inside groove below cap
-        fillPaint.color = accentColor
-        rect.set(cx - grooveHalf * 0.55f, capY, cx + grooveHalf * 0.55f, trackBottom)
-        canvas.drawRoundRect(rect, grooveHalf * 0.5f, grooveHalf * 0.5f, fillPaint)
+        if (fillBottom - fillTop > 1f) {
+            // Soft outer glow halo
+            glowPaint.color = withAlpha(accentColor, if (isDragging) 95 else 52)
+            rect.set(cx - barHalf - 2.5f * density, fillTop, cx + barHalf + 2.5f * density, fillBottom)
+            canvas.drawRoundRect(rect, cornerR + 2f * density, cornerR + 2f * density, glowPaint)
 
-        // Sculpted metallic fader cap
-        val capHalfW = (w * 0.34f).coerceIn(14f * density, 24f * density)
-        val capHalfH = 11f * density
-        capRect.set(cx - capHalfW, capY - capHalfH, cx + capHalfW, capY + capHalfH)
-        capPaint.shader = LinearGradient(
-            0f, capRect.top, 0f, capRect.bottom,
-            intArrayOf(
-                Color.rgb(98, 98, 108),
-                Color.rgb(65, 85, 104),
-                Color.rgb(28, 28, 34),
-                Color.rgb(66, 66, 76)
-            ),
-            floatArrayOf(0f, 0.42f, 0.58f, 1f),
-            Shader.TileMode.CLAMP
+            // Luminous gradient bar fill
+            fillPaint.shader = LinearGradient(
+                0f, fillTop, 0f, fillBottom,
+                intArrayOf(
+                    withAlpha(accentColor, 240),
+                    withAlpha(accentColor, 175),
+                    withAlpha(accentColor, 85)
+                ),
+                floatArrayOf(0f, 0.55f, 1f),
+                Shader.TileMode.CLAMP
+            )
+            rect.set(cx - barHalf + 1f * density, fillTop, cx + barHalf - 1f * density, fillBottom)
+            canvas.drawRoundRect(rect, cornerR * 0.85f, cornerR * 0.85f, fillPaint)
+            fillPaint.shader = null
+        }
+
+        // Crisp glowing thin pill handle indicator bar (Digital Touch-Bar style)
+        val pillHalfW = (w * 0.30f).coerceIn(11f * density, 19f * density)
+        val pillHalfH = (if (isDragging) 4.4f else 3.8f) * density
+        pillRect.set(cx - pillHalfW, thumbY - pillHalfH, cx + pillHalfW, thumbY + pillHalfH)
+
+        // Subtle pill halo
+        glowPaint.color = withAlpha(accentColor, if (isDragging) 140 else 80)
+        rect.set(pillRect.left - 2f * density, pillRect.top - 2f * density, pillRect.right + 2f * density, pillRect.bottom + 2f * density)
+        canvas.drawRoundRect(rect, pillHalfH + 2f * density, pillHalfH + 2f * density, glowPaint)
+
+        // Pill body + bright rim + center highlight
+        canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillBgPaint)
+        pillRimPaint.strokeWidth = (if (isDragging) 2.2f else 1.8f) * density
+        pillRimPaint.color = if (isDragging) Color.WHITE else accentColor
+        canvas.drawRoundRect(pillRect, pillHalfH, pillHalfH, pillRimPaint)
+
+        pillCorePaint.color = if (isDragging) Color.WHITE else withAlpha(accentColor, 210)
+        canvas.drawLine(
+            pillRect.left + 4f * density,
+            thumbY,
+            pillRect.right - 4f * density,
+            thumbY,
+            pillCorePaint.apply { strokeWidth = 1.4f * density }
         )
-        canvas.drawRoundRect(capRect, 3.5f * density, 3.5f * density, capPaint)
-        capEdgePaint.color = if (isDragging) accentColor else Color.rgb(125, 125, 136)
-        canvas.drawRoundRect(capRect, 3.5f * density, 3.5f * density, capEdgePaint)
 
-        // Grip lines & center marker notch
-        canvas.drawLine(capRect.left + 3f * density, capY - 5f * density, capRect.right - 3f * density, capY - 5f * density, gripPaint)
-        canvas.drawLine(capRect.left + 3f * density, capY + 5f * density, capRect.right - 3f * density, capY + 5f * density, gripPaint)
-        capNotchPaint.color = if (isDragging) Color.WHITE else accentColor
-        canvas.drawLine(capRect.left + 2f * density, capY, capRect.right - 2f * density, capY, capNotchPaint)
-
-        // Readout below track
+        // Value readout below track
         val label = valueFormatter?.invoke(value) ?: String.format("%.0f%%", value)
-        valuePaint.textSize = 9.5f * density
+        valuePaint.textSize = 9.2f * density
         valuePaint.color = if (isDragging) Color.WHITE else accentColor
-        canvas.drawText(label, cx, h - 6f * density, valuePaint)
+        canvas.drawText(label, cx, h - 5f * density, valuePaint)
     }
 
     private fun updateFromY(y: Float) {
