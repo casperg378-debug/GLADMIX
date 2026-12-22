@@ -185,6 +185,8 @@ class AudioEngine(private val context: Context) {
     private val nativeRtaBuf = FloatArray(7)
 
     val isNativeDspActive: Boolean get() = NativeDsp.isLoaded
+    @Volatile var useAaudio: Boolean = false
+    @Volatile var directMonitorWetOnly: Boolean = false
     @Volatile var isAaudioActive: Boolean = false
         private set
 
@@ -271,7 +273,7 @@ class AudioEngine(private val context: Context) {
         if (running.get()) return true
 
         // v1.2.0: Try Native C++ AAudio exclusive low-latency full-duplex first
-        if (NativeDsp.isLoaded) {
+        if (useAaudio && NativeDsp.isLoaded) {
             val inDevId = preferredInputDevice?.id ?: -1
             val outDevId = preferredOutputDevice?.id ?: -1
             syncFilters(0)
@@ -320,7 +322,7 @@ class AudioEngine(private val context: Context) {
         if (inMin <= 0 || outMin <= 0) return false
 
         val (inBufBytes, outBufBytes, activeBlockSize) = when (bufferMode) {
-            0 -> Triple(max(inMin, 512), max(outMin, 1024), 128)             // ULTRA
+            0 -> Triple(inMin, outMin, 96)                                 // ULTRA (tightest safe)
             1 -> Triple(max(inMin, 1024), max(outMin, 2048), 256)            // LOW
             else -> Triple(max(inMin, 2048) * 2, max(outMin, 4096) * 2, 512) // SAFE
         }
@@ -509,8 +511,9 @@ class AudioEngine(private val context: Context) {
                                 }
                             }
 
-                            val vocalL = dry * panL0 + hrmL
-                            val vocalR = dry * panR0 + hrmR
+                            val dryOut = if (directMonitorWetOnly) 0f else dry
+                            val vocalL = dryOut * panL0 + hrmL
+                            val vocalR = dryOut * panR0 + hrmR
                             mixL += vocalL
                             mixR += vocalR
 

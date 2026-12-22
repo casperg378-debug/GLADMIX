@@ -385,7 +385,7 @@ class MainActivity : Activity() {
                 gateBadge.text = if (!ch0Audible) "M:MUTE" else if (gateClosed) "G:MUTE" else "G:OPEN"
                 val liveEngineTxt = when {
                     engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (~${engine.estimatedLatencyMs} ms)"
-                    engine.isNativeDspActive -> "DSP & EQ: NATIVE C++ (JAVA I/O ~${engine.estimatedLatencyMs} ms)"
+                    engine.isNativeDspActive -> "DSP & HARMONY: NATIVE C++ FULL FX (~${engine.estimatedLatencyMs} ms)"
                     else -> "DSP & EQ ENGINE: KOTLIN FALLBACK"
                 }
                 if (engineBadgeTv?.text != liveEngineTxt) engineBadgeTv?.text = liveEngineTxt
@@ -814,6 +814,22 @@ class MainActivity : Activity() {
         toggleRow.addView(btnHapt, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(5) })
         toggleRow.addView(btnSfxBoot, LinearLayout.LayoutParams(0, dp(38), 1f))
         uiCtrlCard.addView(toggleRow)
+        val directMonBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener {
+                engine.directMonitorWetOnly = !engine.directMonitorWetOnly
+                saveMixerState(false)
+                styleSettingToggle(this, "DIRECT MON (WET)", engine.directMonitorWetOnly, cyanColor)
+            }
+        }
+        styleSettingToggle(directMonBtn, "DIRECT MON (WET)", engine.directMonitorWetOnly, cyanColor)
+        uiCtrlCard.addView(directMonBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
+        uiCtrlCard.addView(TextView(this).apply {
+            text = "Nyalakan saat pakai Direct Monitor Maono PS22 / USB audio agar vokal kering 0 ms & tidak dobel (GLADMIX hanya mengirim efek Reverb, Delay, Harmony & musik)."
+            textSize = 9f
+            setTextColor(mutedText)
+            setPadding(dp(2), dp(4), dp(2), 0)
+        })
         pCol.addView(uiCtrlCard)
 
         // Card 3: SOUND PAD SFX VOLUME & TES AUDIO
@@ -3168,6 +3184,7 @@ class MainActivity : Activity() {
         prefs.putFloat("m_hrmHum", engine.harmonyHumanize)
         prefs.putString("active_music_eq", activeMusicEq)
         prefs.putString("active_vocal_eq", activeVocalEq)
+        prefs.putBoolean("direct_mon_wet", engine.directMonitorWetOnly)
         prefs.putBoolean("cfg_keepScreen", keepScreenOnEnabled)
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
@@ -3258,6 +3275,7 @@ class MainActivity : Activity() {
         engine.harmonyHumanize = p.getFloat("m_hrmHum", engine.harmonyHumanize).coerceIn(0f, 1f)
         activeMusicEq = p.getString("active_music_eq", activeMusicEq) ?: activeMusicEq
         activeVocalEq = p.getString("active_vocal_eq", activeVocalEq) ?: activeVocalEq
+        engine.directMonitorWetOnly = p.getBoolean("direct_mon_wet", false)
         keepScreenOnEnabled = p.getBoolean("cfg_keepScreen", true)
         hapticEnabled = p.getBoolean("cfg_haptic", true)
         startupSfxEnabled = p.getBoolean("cfg_startupSfx", true)
