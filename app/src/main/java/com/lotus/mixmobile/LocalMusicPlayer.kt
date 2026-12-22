@@ -195,8 +195,17 @@ class LocalMusicPlayer(
                             }
                         }
                         val ch = channelProvider()
-                        val g = gainProvider().coerceIn(0f, 1.5f)
-                        NativeDsp.processMusicStereo(floatBuf, frames, g, ch.eqEnabled)
+                        val preampLin = Math.pow(10.0, (ch.inputGainDb / 20.0)).toFloat()
+                        val g = (gainProvider() * preampLin).coerceIn(0f, 1.8f)
+                        NativeDsp.processMusicStereo(
+                            floatBuf,
+                            frames,
+                            g,
+                            ch.eqEnabled,
+                            ch.musicVocalCut,
+                            ch.musicBassPunch,
+                            ch.musicStereoWidth
+                        )
                         for (i in 0 until needed) {
                             val clamped = (floatBuf[i] * 32767f).roundToInt().coerceIn(-32768, 32767)
                             outShort[i] = clamped.toShort()

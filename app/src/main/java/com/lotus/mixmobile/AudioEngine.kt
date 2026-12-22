@@ -16,15 +16,18 @@ import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.pow
 import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
- * GLADMIX MOBILE v0.3.0 Real-Time Vocal + YouTube Digital Mixer Engine.
- * - Adaptive native sample rate (48 kHz preferred, falls back safely to device rate such as 44.1 kHz).
- * - Channel 1 (VOCAL): live hardware/USB mic through HPF -> 3-Band EQ -> Gate -> Compressor
- *   plus parallel sends to Harmony (pitch shifter), Reverb (stereo Schroeder), and Delay (feedback-safe).
- * - Channel 2 (YOUTUBE): controls embedded YouTube WebView player level/mute/solo in sync with mixer.
- * - Soft limiter (tanh) prevents clipping on Android speakers/headphones.
+ * GLADMIX MOBILE v1.1.0 Real-Time Vocal + Music Digital Mixer Engine.
+ * - Adaptive native sample rate (48 kHz preferred, falls back safely to 44.1 kHz).
+ * - Channel 1 (VOCAL): Pre-fader DSP chain in Native C++17:
+ *     Preamp Gain -> DC Blocker -> HPF -> Hysteresis Noise Gate -> 7-Band Parametric EQ (Freq/Gain/Q)
+ *     -> Split-Band De-Esser -> Clarity/Air Exciter -> Soft-Knee Compressor -> Soft Limiter
+ *   followed by Channel Fader, Stereo Smart Diatonic Vocal Harmony, Stereo Freeverb Reverb,
+ *   Fractional-Delay Echo & Ping-Pong, Stereo Chorus, and Stereo Widener.
+ * - Channel 2 (MUSIC ST): Synced YouTube WebView + Local MP3/WAV player through Native Stereo 7-Band EQ,
+ *   Karaoke Vocal Cut (M/S), Dynamic Sub-Bass Punch, and M/S Stereo Width.
+ * - Real 7-Band RTA spectrum, accurate GR dB readout, live Gate LED, and Harmony pitch telemetry.
  */
 class AudioEngine(private val context: Context) {
 
@@ -81,7 +84,7 @@ class AudioEngine(private val context: Context) {
                 compMakeupDb = 0.0f,
                 reverbSend = 0.65f,
                 echoSend = 0.45f,
-                harmonySend = 0.50f
+                harmonySend = 0.55f
             )
         }
     }
@@ -92,6 +95,7 @@ class AudioEngine(private val context: Context) {
     var masterGain: Float
         get() = (masterGainL + masterGainR) * 0.5f
         set(v) { masterGainL = v; masterGainR = v }
+
     @Volatile var reverbMix: Float = 0.28f
     @Volatile var reverbRoomSize: Float = 0.55f
     @Volatile var echoMix: Float = 0.20f
@@ -105,14 +109,22 @@ class AudioEngine(private val context: Context) {
     @Volatile var chorusRateHz: Float = 1.2f
     @Volatile var chorusDepth: Float = 0.55f
     @Volatile var widenerWidth: Float = 1.25f
+
+    // Upgraded Smart Stereo Vocal Harmony controls
     @Volatile var harmonyMix: Float = 0.35f
-    @Volatile var harmonyMode: Int = 0 // 0=+3rd, 1=-3rd, 2=+5th, 3=OCT+, 4=DUO
+    @Volatile var harmonyMode: Int = 0        // 0..8 (+3rd,-3rd,+5th,OCT+,DUO,OCT-,DBL,CHOIR,WIDE5)
+    @Volatile var harmonyKeyRoot: Int = -1    // -1=Fixed Chromatic, 0..11=C..B (Auto Diatonic Scale!)
+    @Volatile var harmonyScaleType: Int = 0   // 0=Major, 1=Minor
+    @Volatile var harmonyTone: Float = 0.50f  // 0.0=Warm .. 1.0=Bright
+    @Volatile var harmonySpread: Float = 0.78f // 0.0=Mono .. 1.0=Wide Stereo
+    @Volatile var harmonyHumanize: Float = 0.38f // 0.0=Tight .. 1.0=Lush detune & Haas
+
     @Volatile var bufferMode: Int = 1  // 0=ULTRA, 1=LOW, 2=SAFE
     @Volatile var estimatedLatencyMs: Int = 0
         private set
     val rtaLevels = FloatArray(7)
 
-    // Live metering values read by UI thread
+    // Live metering & telemetry values read by UI thread
     @Volatile var outputPeakL: Float = 0.0f
         private set
     @Volatile var outputPeakR: Float = 0.0f
@@ -120,6 +132,10 @@ class AudioEngine(private val context: Context) {
     @Volatile var compGainReductionDb: Float = 0.0f
         private set
     @Volatile var vocalGateClosed: Boolean = false
+        private set
+    @Volatile var harmonyDetectedHz: Float = 0.0f
+        private set
+    @Volatile var harmonyTargetSemi: Int = 4
         private set
 
     // Preferred USB/external device selection
@@ -134,7 +150,7 @@ class AudioEngine(private val context: Context) {
     private var recorder: AudioRecord? = null
     private var player: AudioTrack? = null
 
-    // Vocal DSP blocks
+    // Vocal DSP blocks (Kotlin fallback when native library is unavailable)
     private val hpf = BiquadFilter()
     private val eqSub = BiquadFilter()
     private val eqLow = BiquadFilter()
@@ -149,9 +165,10 @@ class AudioEngine(private val context: Context) {
     private val deEsser = VocalDeEsser(sampleRate.toFloat())
 
     // Shared FX buses
-    private val harmony = VocalHarmony(sampleRate)
-    private val reverbL = VocalReverb(sampleRate)
-    private val reverbR = VocalReverb(sampleRate + 37)
+    private val harmonyFallback = VocalHarmony(sampleRate)
+    private val hrmFallbackPair = FloatArray(2)
+    private val reverbL = VocalReverb(sampleRate, stereoSpreadSamples = 0)
+    private val reverbR = VocalReverb(sampleRate, stereoSpreadSamples = 23)
     private val echo = EchoDelay(sampleRate, maxDelayMs = 650)
     private val pingPong = PingPongDelay(sampleRate, maxDelayMs = 950)
     private val ppOutPair = FloatArray(2)
@@ -160,7 +177,12 @@ class AudioEngine(private val context: Context) {
     private val widener = StereoWidener(sampleRate)
     private val wdOutPair = FloatArray(2)
 
+    // Pre-allocated native DSP buffers (zero GC on audio thread)
     private var vocalNativeBuf = FloatArray(1024)
+    private var harmonyOutL = FloatArray(1024)
+    private var harmonyOutR = FloatArray(1024)
+    private val nativeRtaBuf = FloatArray(7)
+
     val isNativeDspActive: Boolean get() = NativeDsp.isLoaded
 
     init {
@@ -183,13 +205,13 @@ class AudioEngine(private val context: Context) {
         val ch = channels[0]
         val sr = sampleRate.toFloat()
         hpf.setHighPass(sr, ch.hpfFreq.coerceIn(40f, 220f), 0.707f)
-        eqSub.setLowShelf(sr, ch.eqSubFreq.coerceIn(30f, 120f), ch.eqSubDb, 0.707f)
-        eqLow.setPeaking(sr, ch.eqLowFreq.coerceIn(70f, 280f), ch.eqLowDb, 1.1f)
-        eqLowMid.setPeaking(sr, ch.eqLowMidFreq.coerceIn(180f, 750f), ch.eqLowMidDb, 1.35f)
-        eqMid.setPeaking(sr, ch.eqMidFreq.coerceIn(550f, 2000f), ch.eqMidDb, 1.1f)
-        eqUpperMid.setPeaking(sr, ch.eqUpperMidFreq.coerceIn(1300f, 4000f), ch.eqUpperMidDb, 1.3f)
-        eqPres.setPeaking(sr, ch.eqPresFreq.coerceIn(2400f, 7500f), ch.eqPresenceDb, 1.25f)
-        eqHigh.setHighShelf(sr, ch.eqHighFreq.coerceIn(6000f, 16500f), ch.eqHighDb, 0.707f)
+        eqSub.setLowShelf(sr, ch.eqSubFreq.coerceIn(30f, 160f), ch.eqSubDb, ch.eqSubQ.coerceIn(0.4f, 1.8f))
+        eqLow.setPeaking(sr, ch.eqLowFreq.coerceIn(70f, 320f), ch.eqLowDb, ch.eqLowQ.coerceIn(0.4f, 5.0f))
+        eqLowMid.setPeaking(sr, ch.eqLowMidFreq.coerceIn(180f, 800f), ch.eqLowMidDb, ch.eqLowMidQ.coerceIn(0.4f, 5.0f))
+        eqMid.setPeaking(sr, ch.eqMidFreq.coerceIn(500f, 2200f), ch.eqMidDb, ch.eqMidQ.coerceIn(0.4f, 5.0f))
+        eqUpperMid.setPeaking(sr, ch.eqUpperMidFreq.coerceIn(1200f, 4500f), ch.eqUpperMidDb, ch.eqUpperMidQ.coerceIn(0.4f, 5.0f))
+        eqPres.setPeaking(sr, ch.eqPresFreq.coerceIn(2400f, 8500f), ch.eqPresenceDb, ch.eqPresQ.coerceIn(0.4f, 5.0f))
+        eqHigh.setHighShelf(sr, ch.eqHighFreq.coerceIn(5500f, 16500f), ch.eqHighDb, ch.eqHighQ.coerceIn(0.4f, 1.8f))
         NativeDsp.syncFilters(ch)
     }
 
@@ -205,20 +227,12 @@ class AudioEngine(private val context: Context) {
 
     fun applyPreferredInputDevice(device: AudioDeviceInfo?) {
         preferredInputDevice = device
-        try {
-            recorder?.preferredDevice = device
-        } catch (_: Throwable) {
-            // Safe fallback if recorder is not yet initialized or released
-        }
+        try { recorder?.preferredDevice = device } catch (_: Throwable) {}
     }
 
     fun applyPreferredOutputDevice(device: AudioDeviceInfo?) {
         preferredOutputDevice = device
-        try {
-            player?.preferredDevice = device
-        } catch (_: Throwable) {
-            // Safe fallback if output player is not yet initialized or released
-        }
+        try { player?.preferredDevice = device } catch (_: Throwable) {}
     }
 
     private fun buildBestAudioRecord(inBufBytes: Int): AudioRecord? {
@@ -262,8 +276,8 @@ class AudioEngine(private val context: Context) {
         if (inMin <= 0 || outMin <= 0) return false
 
         val (inBufBytes, outBufBytes, activeBlockSize) = when (bufferMode) {
-            0 -> Triple(max(inMin, 512), max(outMin, 1024), 128)        // ULTRA
-            1 -> Triple(max(inMin, 1024), max(outMin, 2048), 256)       // LOW
+            0 -> Triple(max(inMin, 512), max(outMin, 1024), 128)             // ULTRA
+            1 -> Triple(max(inMin, 1024), max(outMin, 2048), 256)            // LOW
             else -> Triple(max(inMin, 2048) * 2, max(outMin, 4096) * 2, 512) // SAFE
         }
         val inMs = (inBufBytes / 2f) * 1000f / sampleRate
@@ -326,7 +340,11 @@ class AudioEngine(private val context: Context) {
                     var ch0Peak = 0f
 
                     val ch0 = channels[0]
+                    val fxBus = channels[2]
                     val ch0Audible = !ch0.muted && (!anySolo || ch0.solo)
+                    val fxAudible = !fxBus.muted && (!anySolo || fxBus.solo)
+                    val fxGain = if (fxAudible) fxBus.gain else 0f
+
                     val angle0 = (ch0.pan.coerceIn(-1f, 1f) + 1f) * (PI.toFloat() * 0.25f)
                     val panL0 = cos(angle0)
                     val panR0 = sin(angle0)
@@ -334,6 +352,7 @@ class AudioEngine(private val context: Context) {
                     val mGainL = masterGainL
                     val mGainR = masterGainR
                     val preampLin = 10.0.pow((ch0.inputGainDb / 20.0)).toFloat()
+                    val faderGain0 = ch0.gain
                     val revMix = reverbMix
                     val revRoom = reverbRoomSize
                     val dlyMix = echoMix
@@ -347,46 +366,78 @@ class AudioEngine(private val context: Context) {
                     val chRate = chorusRateHz
                     val chDepth = chorusDepth
                     val wdWidth = widenerWidth
+
                     val hrmMix = harmonyMix
                     val hrmMode = harmonyMode
+                    val hrmKey = harmonyKeyRoot
+                    val hrmScale = harmonyScaleType
+                    val hrmTone = harmonyTone
+                    val hrmSpread = harmonySpread
+                    val hrmHum = harmonyHumanize
+                    val hrmActive = ch0Audible && (ch0.harmonyEnabled || fxBus.harmonyEnabled) &&
+                        fxGain > 0.001f && hrmMix > 0.001f && fxBus.harmonySend > 0.001f
 
                     val useNativeVocal = NativeDsp.isLoaded
+                    if (vocalNativeBuf.size < count) {
+                        vocalNativeBuf = FloatArray(count)
+                        harmonyOutL = FloatArray(count)
+                        harmonyOutR = FloatArray(count)
+                    }
+
                     if (useNativeVocal) {
-                        if (vocalNativeBuf.size < count) vocalNativeBuf = FloatArray(count)
                         for (i in 0 until count) {
                             vocalNativeBuf[i] = inSamples[i] / 32768f
                         }
-                        NativeDsp.processVocalBlock(vocalNativeBuf, count, preampLin * ch0.gain, ch0)
+                        // Pre-fader DSP chain: moving fader NEVER shifts Gate/De-Esser/Comp thresholds!
+                        NativeDsp.processVocalBlock(vocalNativeBuf, count, preampLin, ch0)
+
+                        // Native C++ Stereo Smart Diatonic Vocal Harmony (pre-fader input scaled by send)
+                        if (hrmActive) {
+                            NativeDsp.processHarmonyBlock(
+                                vocalNativeBuf, harmonyOutL, harmonyOutR, count,
+                                hrmMode, hrmKey, hrmScale, hrmTone, hrmSpread, hrmHum
+                            )
+                            harmonyDetectedHz = NativeDsp.getHarmonyDetectedHz()
+                            harmonyTargetSemi = NativeDsp.getHarmonyTargetSemi()
+                        } else {
+                            harmonyDetectedHz = 0f
+                        }
                     }
 
+                    val hrmScaleFactor = hrmMix * fxGain * fxBus.harmonySend * 0.90f * faderGain0
+
                     for (i in 0 until count) {
-                        var dry = if (useNativeVocal) vocalNativeBuf[i] else inSamples[i] / 32768f
+                        var dryPre = if (useNativeVocal) vocalNativeBuf[i] else inSamples[i] / 32768f
 
                         if (!useNativeVocal) {
-                            // Kotlin fallback DSP chain
-                            dry *= preampLin * ch0.gain
-                            if (ch0.hpfEnabled) dry = hpf.process(dry)
+                            // Kotlin fallback pre-fader DSP chain
+                            dryPre *= preampLin
+                            if (ch0.hpfEnabled) dryPre = hpf.process(dryPre)
+                            if (ch0.gateEnabled) dryPre = gate.process(dryPre, ch0.gateThreshold)
                             if (ch0.eqEnabled) {
-                                dry = eqSub.process(dry)
-                                dry = eqLow.process(dry)
-                                dry = eqLowMid.process(dry)
-                                dry = eqMid.process(dry)
-                                dry = eqUpperMid.process(dry)
-                                dry = eqPres.process(dry)
-                                dry = eqHigh.process(dry)
+                                dryPre = eqSub.process(dryPre)
+                                dryPre = eqLow.process(dryPre)
+                                dryPre = eqLowMid.process(dryPre)
+                                dryPre = eqMid.process(dryPre)
+                                dryPre = eqUpperMid.process(dryPre)
+                                dryPre = eqPres.process(dryPre)
+                                dryPre = eqHigh.process(dryPre)
                             }
-                            if (ch0.clarityEnabled) dry = clarityExciter.process(dry, ch0.clarityAmount)
-                            if (ch0.gateEnabled) dry = gate.process(dry, ch0.gateThreshold)
-                            if (ch0.deEsserEnabled) dry = deEsser.process(dry, ch0.deEsserAmount)
+                            if (ch0.deEsserEnabled) dryPre = deEsser.process(dryPre, ch0.deEsserAmount)
+                            if (ch0.clarityEnabled) dryPre = clarityExciter.process(dryPre, ch0.clarityAmount)
                             if (ch0.compEnabled) {
-                                dry = comp.process(
-                                    dry,
+                                dryPre = comp.process(
+                                    dryPre,
                                     thresholdDb = ch0.compThresholdDb,
                                     ratio = ch0.compRatio,
                                     makeupDb = ch0.compMakeupDb
                                 )
                             }
+                            dryPre = softLimitSample(dryPre)
                         }
+
+                        // Apply channel fader POST-DSP (true console signal flow!)
+                        val dry = dryPre * faderGain0
 
                         if (ch0Audible) {
                             val ch0Abs = abs(dry)
@@ -395,32 +446,42 @@ class AudioEngine(private val context: Context) {
 
                         var mixL = 0f
                         var mixR = 0f
-                        var revSendSum = 0f
+                        var revSendSumL = 0f
+                        var revSendSumR = 0f
                         var dlySendSum = 0f
                         var ppSendSum = 0f
-                        var hrmOut = 0f
-
-                        val fxBus = channels[2]
-                        val fxAudible = !fxBus.muted && (!anySolo || fxBus.solo)
-                        val fxGain = if (fxAudible) fxBus.gain else 0f
 
                         if (ch0Audible) {
-                            // Real-time vocal harmony bus controlled by FX SEND strip
-                            if (ch0.harmonyEnabled && fxBus.harmonyEnabled && fxGain > 0.001f && hrmMix > 0.001f && fxBus.harmonySend > 0.001f) {
-                                hrmOut = harmony.process(dry * fxBus.harmonySend, hrmMode) * hrmMix * fxGain
+                            var hrmL = 0f
+                            var hrmR = 0f
+                            if (hrmActive) {
+                                if (useNativeVocal) {
+                                    hrmL = harmonyOutL[i] * hrmScaleFactor
+                                    hrmR = harmonyOutR[i] * hrmScaleFactor
+                                } else {
+                                    harmonyFallback.processStereo(dryPre, hrmMode, hrmSpread, hrmFallbackPair)
+                                    hrmL = hrmFallbackPair[0] * hrmScaleFactor
+                                    hrmR = hrmFallbackPair[1] * hrmScaleFactor
+                                }
                             }
-                            val vocalCombined = dry + hrmOut * 0.85f
-                            mixL += vocalCombined * panL0
-                            mixR += vocalCombined * panR0
+
+                            val vocalL = dry * panL0 + hrmL
+                            val vocalR = dry * panR0 + hrmR
+                            mixL += vocalL
+                            mixR += vocalR
+
                             val chFxScale = ch0.aux2FxSend.coerceIn(0f, 1.5f)
-                            revSendSum += vocalCombined * fxBus.reverbSend * fxGain * chFxScale
+                            // Send dry + stereo harmony gently to reverb for lush vocal glue!
+                            revSendSumL += (dry + hrmL * 0.55f) * fxBus.reverbSend * fxGain * chFxScale
+                            revSendSumR += (dry + hrmR * 0.55f) * fxBus.reverbSend * fxGain * chFxScale
                             dlySendSum += dry * fxBus.echoSend * fxGain * chFxScale
                             ppSendSum += dry * fxBus.pingPongSend * fxGain * chFxScale
                         }
 
-                        // Shared FX Return Buses (Reverb & Delay)
-                        val revOutL = if (fxBus.reverbEnabled && revMix > 0.001f) reverbL.process(revSendSum, revRoom) * revMix else 0f
-                        val revOutR = if (fxBus.reverbEnabled && revMix > 0.001f) reverbR.process(revSendSum, revRoom) * revMix else 0f
+                        // Shared Stereo FX Return Buses
+                        val revOn = (ch0.reverbEnabled || fxBus.reverbEnabled) && revMix > 0.001f
+                        val revOutL = if (revOn) reverbL.process(revSendSumL, revRoom) * revMix else 0f
+                        val revOutR = if (revOn) reverbR.process(revSendSumR, revRoom) * revMix else 0f
                         val dlyOut = if ((ch0.delayEnabled || fxBus.delayEnabled) && dlyMix > 0.001f) echo.process(dlySendSum, dlyMs, dlyFb) * dlyMix else 0f
                         var ppL = 0f
                         var ppR = 0f
@@ -430,7 +491,7 @@ class AudioEngine(private val context: Context) {
                             ppR = ppOutPair[1] * ppMix
                         }
 
-                        // Vocal Stereo Chorus (vocal only)
+                        // Vocal Stereo Chorus
                         var chL = 0f
                         var chR = 0f
                         if (ch0Audible && (ch0.chorusEnabled || fxBus.chorusEnabled) && chMix > 0.001f) {
@@ -442,16 +503,16 @@ class AudioEngine(private val context: Context) {
                         var sumL = mixL + revOutL + dlyOut + ppL + chL
                         var sumR = mixR + revOutR + dlyOut + ppR + chR
 
-                        // Stereo Widener (vocal bus only)
+                        // Stereo Widener
                         if (ch0Audible && (ch0.widenerEnabled || fxBus.widenerEnabled)) {
                             widener.processStereo(sumL, sumR, wdWidth, wdOutPair)
                             sumL = wdOutPair[0]
                             sumR = wdOutPair[1]
                         }
 
-                        // Master Gain + Soft Limiter
-                        val finalL = tanh((sumL * mGainL).toDouble()).toFloat()
-                        val finalR = tanh((sumR * mGainR).toDouble()).toFloat()
+                        // Master Gain + Transparent Soft Limiter
+                        val finalL = softLimitSample(sumL * mGainL)
+                        val finalR = softLimitSample(sumR * mGainR)
 
                         val absL = abs(finalL)
                         val absR = abs(finalR)
@@ -459,27 +520,40 @@ class AudioEngine(private val context: Context) {
                         if (absR > blockPeakR) blockPeakR = absR
 
                         val outIdx = i * 2
-                        outStereo[outIdx] = (finalL * 32767f).toInt().toShort()
-                        outStereo[outIdx + 1] = (finalR * 32767f).toInt().toShort()
+                        outStereo[outIdx] = (finalL * 32767f).toInt().coerceIn(-32768, 32767).toShort()
+                        outStereo[outIdx + 1] = (finalR * 32767f).toInt().coerceIn(-32768, 32767).toShort()
                     }
 
+                    // Update live meters & REAL DSP telemetry
                     val vLvl = if (ch0Audible) max(ch0Peak, channels[0].peakLevel * 0.76f) else 0f
                     channels[0].peakLevel = vLvl
-                    if (ch0Audible && vLvl > 0.005f) {
-                        val bW = floatArrayOf(0.55f, 0.78f, 0.85f, 1.0f, 0.92f, 0.80f, 0.62f)
-                        val bG = floatArrayOf(ch0.eqSubDb, ch0.eqLowDb, ch0.eqLowMidDb, ch0.eqMidDb, ch0.eqUpperMidDb, ch0.eqPresenceDb, ch0.eqHighDb)
+
+                    if (useNativeVocal) {
+                        compGainReductionDb = NativeDsp.getCompGrDb()
+                        vocalGateClosed = NativeDsp.isGateClosed()
+                        NativeDsp.getRtaLevels(nativeRtaBuf)
                         for (b in 0..6) {
-                            val gainBoost = 10.0.pow((bG[b] * 0.025).toDouble()).toFloat()
-                            val target = (vLvl * bW[b] * gainBoost * 1.35f).coerceIn(0f, 1f)
-                            rtaLevels[b] = if (target > rtaLevels[b]) rtaLevels[b] * 0.35f + target * 0.65f else rtaLevels[b] * 0.80f + target * 0.20f
+                            val target = if (ch0Audible) nativeRtaBuf[b] else 0f
+                            rtaLevels[b] = if (target > rtaLevels[b]) rtaLevels[b] * 0.30f + target * 0.70f else rtaLevels[b] * 0.78f + target * 0.22f
                         }
                     } else {
-                        for (b in 0..6) rtaLevels[b] = rtaLevels[b] * 0.72f
+                        compGainReductionDb = comp.lastGainReductionDb
+                        vocalGateClosed = gate.isClosed
+                        if (ch0Audible && vLvl > 0.005f) {
+                            val bW = floatArrayOf(0.55f, 0.78f, 0.85f, 1.0f, 0.92f, 0.80f, 0.62f)
+                            val bG = ch0.getEqGains()
+                            for (b in 0..6) {
+                                val gainBoost = 10.0.pow((bG[b] * 0.025).toDouble()).toFloat()
+                                val target = (vLvl * bW[b] * gainBoost * 1.35f).coerceIn(0f, 1f)
+                                rtaLevels[b] = if (target > rtaLevels[b]) rtaLevels[b] * 0.35f + target * 0.65f else rtaLevels[b] * 0.80f + target * 0.20f
+                            }
+                        } else {
+                            for (b in 0..6) rtaLevels[b] *= 0.72f
+                        }
                     }
+
                     outputPeakL = max(blockPeakL, outputPeakL * 0.75f)
                     outputPeakR = max(blockPeakR, outputPeakR * 0.75f)
-                    compGainReductionDb = comp.lastGainReductionDb
-                    vocalGateClosed = gate.isClosed
 
                     output.write(outStereo, 0, count * 2, AudioTrack.WRITE_BLOCKING)
                 }
@@ -506,21 +580,14 @@ class AudioEngine(private val context: Context) {
 
     fun stop() {
         running.set(false)
-        try {
-            worker?.join(600)
-        } catch (_: InterruptedException) {
-        }
+        try { worker?.join(600) } catch (_: InterruptedException) {}
         worker = null
-        try {
-            recorder?.stop()
-        } catch (_: Exception) {
-        }
+        try { recorder?.stop() } catch (_: Exception) {}
         try {
             player?.pause()
             player?.flush()
             player?.stop()
-        } catch (_: Exception) {
-        }
+        } catch (_: Exception) {}
         recorder?.release()
         player?.release()
         recorder = null
@@ -528,7 +595,9 @@ class AudioEngine(private val context: Context) {
         outputPeakL = 0f
         outputPeakR = 0f
         compGainReductionDb = 0f
+        harmonyDetectedHz = 0f
         channels.forEach { it.peakLevel = 0f }
+        rtaLevels.fill(0f)
     }
 
     private fun resetDspStates() {
@@ -544,8 +613,9 @@ class AudioEngine(private val context: Context) {
         gate.reset()
         comp.reset()
         deEsser.reset()
-        harmony.reset()
+        harmonyFallback.reset()
         NativeDsp.reset()
+        NativeDsp.resetHarmony()
         reverbL.reset()
         reverbR.reset()
         echo.reset()

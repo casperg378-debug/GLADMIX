@@ -7,20 +7,39 @@ import kotlin.math.exp
 import kotlin.math.floor
 import kotlin.math.log10
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
+import kotlin.math.tanh
+
+/**
+ * Transparent soft limiter: linear below 0.85, smoothly asymptotic to +/-1.0.
+ */
+fun softLimitSample(x: Float): Float {
+    val ax = abs(x)
+    if (ax <= 0.85f) return x
+    val excess = (ax - 0.85f) / 0.15f
+    val lim = 0.85f + 0.15f * tanh(excess.toDouble()).toFloat()
+    return if (x >= 0f) lim else -lim
+}
 
 /**
  * Second-order IIR biquad filter (RBJ Audio EQ Cookbook).
  * Thread-safe coefficient updates via volatile fields; zero allocations in process().
+ * Also supports exact magnitude-response evaluation for ParametricEqView.
  */
 class BiquadFilter {
-    @Volatile private var b0 = 1.0f
-    @Volatile private var b1 = 0.0f
-    @Volatile private var b2 = 0.0f
-    @Volatile private var a1 = 0.0f
-    @Volatile private var a2 = 0.0f
+    @Volatile var b0 = 1.0f
+        private set
+    @Volatile var b1 = 0.0f
+        private set
+    @Volatile var b2 = 0.0f
+        private set
+    @Volatile var a1 = 0.0f
+        private set
+    @Volatile var a2 = 0.0f
+        private set
 
     private var z1 = 0.0f
     private var z2 = 0.0f
@@ -30,90 +49,154 @@ class BiquadFilter {
         z2 = 0.0f
     }
 
+    fun setBypass() {
+        b0 = 1.0f; b1 = 0.0f; b2 = 0.0f; a1 = 0.0f; a2 = 0.0f
+    }
+
     fun setHighPass(sampleRate: Float, freqHz: Float, q: Float = 0.707f) {
         val omega = 2.0 * PI * freqHz.coerceIn(20f, sampleRate * 0.45f) / sampleRate
         val sn = sin(omega)
         val cs = cos(omega)
-        val alpha = sn / (2.0 * q)
-        val a0 = 1.0 + alpha
-        b0 = ((1.0 + cs) * 0.5 / a0).toFloat()
-        b1 = (-(1.0 + cs) / a0).toFloat()
-        b2 = ((1.0 + cs) * 0.5 / a0).toFloat()
-        a1 = (-2.0 * cs / a0).toFloat()
-        a2 = ((1.0 - alpha) / a0).toFloat()
+        val alpha = sn / (2.0 * q.coerceAtLeast(0.25f))
+        val invA0 = 1.0 / (1.0 + alpha)
+        b0 = (((1.0 + cs) * 0.5) * invA0).toFloat()
+        b1 = (-(1.0 + cs) * invA0).toFloat()
+        b2 = (((1.0 + cs) * 0.5) * invA0).toFloat()
+        a1 = ((-2.0 * cs) * invA0).toFloat()
+        a2 = ((1.0 - alpha) * invA0).toFloat()
     }
 
-    fun setLowShelf(sampleRate: Float, freqHz: Float, gainDb: Float, slope: Float = 0.707f) {
-        val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
-        val omega = 2.0 * PI * freqHz.coerceIn(30f, sampleRate * 0.45f) / sampleRate
+    fun setLowPass(sampleRate: Float, freqHz: Float, q: Float = 0.707f) {
+        val omega = 2.0 * PI * freqHz.coerceIn(40f, sampleRate * 0.46f) / sampleRate
         val sn = sin(omega)
         val cs = cos(omega)
-        val alpha = sn / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
-        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-        val a0 = (a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha
-        b0 = (a * ((a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha) / a0).toFloat()
-        b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cs) / a0).toFloat()
-        b2 = (a * ((a + 1.0) - (a - 1.0) * cs - twoSqrtAAlpha) / a0).toFloat()
-        a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cs) / a0).toFloat()
-        a2 = (((a + 1.0) + (a - 1.0) * cs - twoSqrtAAlpha) / a0).toFloat()
+        val alpha = sn / (2.0 * q.coerceAtLeast(0.25f))
+        val invA0 = 1.0 / (1.0 + alpha)
+        b0 = (((1.0 - cs) * 0.5) * invA0).toFloat()
+        b1 = ((1.0 - cs) * invA0).toFloat()
+        b2 = (((1.0 - cs) * 0.5) * invA0).toFloat()
+        a1 = ((-2.0 * cs) * invA0).toFloat()
+        a2 = ((1.0 - alpha) * invA0).toFloat()
     }
 
-    fun setHighShelf(sampleRate: Float, freqHz: Float, gainDb: Float, slope: Float = 0.707f) {
-        val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
+    fun setLowShelf(sampleRate: Float, freqHz: Float, gainDb: Float, q: Float = 0.707f) {
+        if (abs(gainDb) < 0.01f) {
+            setBypass()
+            return
+        }
+        val a = 10.0.pow(gainDb.coerceIn(-18f, 18f) / 40.0)
+        val omega = 2.0 * PI * freqHz.coerceIn(25f, sampleRate * 0.45f) / sampleRate
+        val sn = sin(omega)
+        val cs = cos(omega)
+        val alpha = sn / (2.0 * q.coerceIn(0.35f, 2.5f))
+        val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
+        val invA0 = 1.0 / ((a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha)
+        b0 = (a * ((a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha) * invA0).toFloat()
+        b1 = (2.0 * a * ((a - 1.0) - (a + 1.0) * cs) * invA0).toFloat()
+        b2 = (a * ((a + 1.0) - (a - 1.0) * cs - twoSqrtAAlpha) * invA0).toFloat()
+        a1 = (-2.0 * ((a - 1.0) + (a + 1.0) * cs) * invA0).toFloat()
+        a2 = (((a + 1.0) + (a - 1.0) * cs - twoSqrtAAlpha) * invA0).toFloat()
+    }
+
+    fun setHighShelf(sampleRate: Float, freqHz: Float, gainDb: Float, q: Float = 0.707f) {
+        if (abs(gainDb) < 0.01f) {
+            setBypass()
+            return
+        }
+        val a = 10.0.pow(gainDb.coerceIn(-18f, 18f) / 40.0)
         val omega = 2.0 * PI * freqHz.coerceIn(1000f, sampleRate * 0.45f) / sampleRate
         val sn = sin(omega)
         val cs = cos(omega)
-        val alpha = sn / 2.0 * sqrt((a + 1.0 / a) * (1.0 / slope - 1.0) + 2.0)
+        val alpha = sn / (2.0 * q.coerceIn(0.35f, 2.5f))
         val twoSqrtAAlpha = 2.0 * sqrt(a) * alpha
-        val a0 = (a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha
-        b0 = (a * ((a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha) / a0).toFloat()
-        b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cs) / a0).toFloat()
-        b2 = (a * ((a + 1.0) + (a - 1.0) * cs - twoSqrtAAlpha) / a0).toFloat()
-        a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cs) / a0).toFloat()
-        a2 = (((a + 1.0) - (a - 1.0) * cs - twoSqrtAAlpha) / a0).toFloat()
+        val invA0 = 1.0 / ((a + 1.0) - (a - 1.0) * cs + twoSqrtAAlpha)
+        b0 = (a * ((a + 1.0) + (a - 1.0) * cs + twoSqrtAAlpha) * invA0).toFloat()
+        b1 = (-2.0 * a * ((a - 1.0) + (a + 1.0) * cs) * invA0).toFloat()
+        b2 = (a * ((a + 1.0) + (a - 1.0) * cs - twoSqrtAAlpha) * invA0).toFloat()
+        a1 = (2.0 * ((a - 1.0) - (a + 1.0) * cs) * invA0).toFloat()
+        a2 = (((a + 1.0) - (a - 1.0) * cs - twoSqrtAAlpha) * invA0).toFloat()
     }
 
     fun setPeaking(sampleRate: Float, freqHz: Float, gainDb: Float, q: Float = 1.0f) {
-        val a = 10.0.pow(gainDb.coerceIn(-15f, 15f) / 40.0)
-        val omega = 2.0 * PI * freqHz.coerceIn(80f, sampleRate * 0.45f) / sampleRate
+        if (abs(gainDb) < 0.01f) {
+            setBypass()
+            return
+        }
+        val a = 10.0.pow(gainDb.coerceIn(-18f, 18f) / 40.0)
+        val omega = 2.0 * PI * freqHz.coerceIn(20f, sampleRate * 0.45f) / sampleRate
         val sn = sin(omega)
         val cs = cos(omega)
-        val alpha = sn / (2.0 * q)
-        val a0 = 1.0 + alpha / a
-        b0 = ((1.0 + alpha * a) / a0).toFloat()
-        b1 = (-2.0 * cs / a0).toFloat()
-        b2 = ((1.0 - alpha * a) / a0).toFloat()
-        a1 = (-2.0 * cs / a0).toFloat()
-        a2 = ((1.0 - alpha / a) / a0).toFloat()
+        val alpha = sn / (2.0 * q.coerceIn(0.25f, 8.0f))
+        val invA0 = 1.0 / (1.0 + alpha / a)
+        b0 = ((1.0 + alpha * a) * invA0).toFloat()
+        b1 = (-2.0 * cs * invA0).toFloat()
+        b2 = ((1.0 - alpha * a) * invA0).toFloat()
+        a1 = (-2.0 * cs * invA0).toFloat()
+        a2 = ((1.0 - alpha / a) * invA0).toFloat()
+    }
+
+    /**
+     * Exact biquad magnitude response in dB at frequency `freqHz`.
+     * Matches native C++ and Kotlin biquad output identically.
+     */
+    fun getMagnitudeDb(freqHz: Float, sampleRate: Float): Float {
+        val w = 2.0 * PI * freqHz / sampleRate
+        val c1 = cos(w)
+        val s1 = sin(w)
+        val c2 = cos(2.0 * w)
+        val s2 = sin(2.0 * w)
+
+        val numRe = b0 + b1 * c1 + b2 * c2
+        val numIm = -(b1 * s1 + b2 * s2)
+        val denRe = 1.0 + a1 * c1 + a2 * c2
+        val denIm = -(a1 * s1 + a2 * s2)
+
+        val numMag2 = numRe * numRe + numIm * numIm
+        val denMag2 = max(1e-12, denRe * denRe + denIm * denIm)
+        val mag = sqrt(numMag2 / denMag2)
+        return (20.0 * log10(max(1e-6, mag))).toFloat()
     }
 
     fun process(input: Float): Float {
         val out = b0 * input + z1
         z1 = b1 * input - a1 * out + z2
         z2 = b2 * input - a2 * out
+        if (!out.isFinite()) {
+            z1 = 0f
+            z2 = 0f
+            return 0f
+        }
         return out
     }
 }
 
 /**
- * Envelope-smoothed noise gate to eliminate harsh clicks.
+ * Envelope-smoothed noise gate with hysteresis and hold timer to eliminate chattering/clicks.
  */
 class SmoothNoiseGate(private val sampleRate: Float) {
     private var env = 0.0f
     private var gateGain = 1.0f
+    private var gateOpen = true
+    private var holdRemaining = 0
     @Volatile var isClosed: Boolean = false
         private set
-    private val attackCoeff = exp(-1.0 / (0.002 * sampleRate)).toFloat()
-    private val releaseCoeff = exp(-1.0 / (0.080 * sampleRate)).toFloat()
+    private val attackCoeff = exp(-1.0 / (0.0018 * sampleRate)).toFloat()
+    private val releaseCoeff = exp(-1.0 / (0.090 * sampleRate)).toFloat()
+    private val gainAtt = exp(-1.0 / (0.002 * sampleRate)).toFloat()
+    private val gainRel = exp(-1.0 / (0.075 * sampleRate)).toFloat()
+    private val holdSamples = (0.055f * sampleRate).toInt()
 
     fun reset() {
         env = 0.0f
         gateGain = 1.0f
+        gateOpen = true
+        holdRemaining = 0
         isClosed = false
     }
 
     fun process(input: Float, thresholdLinear: Float): Float {
         if (thresholdLinear <= 0.0001f) {
+            gateOpen = true
             isClosed = false
             return input
         }
@@ -123,25 +206,33 @@ class SmoothNoiseGate(private val sampleRate: Float) {
         } else {
             releaseCoeff * env + (1f - releaseCoeff) * level
         }
-        val open = env >= thresholdLinear
-        isClosed = !open
-        val target = if (open) 1.0f else 0.02f
-        val coeff = if (target > gateGain) attackCoeff else releaseCoeff
+        val closeThr = thresholdLinear * 0.62f
+        if (env >= thresholdLinear) {
+            gateOpen = true
+            holdRemaining = holdSamples
+        } else if (gateOpen && env < closeThr) {
+            if (holdRemaining > 0) holdRemaining-- else gateOpen = false
+        }
+        isClosed = !gateOpen
+        val target = if (gateOpen) 1.0f else 0.025f
+        val coeff = if (target > gateGain) gainAtt else gainRel
         gateGain = coeff * gateGain + (1f - coeff) * target
         return input * gateGain
     }
 }
 
 /**
- * Feed-forward vocal compressor with attack/release smoothing and GR readout.
+ * Feed-forward soft-knee (6 dB knee) vocal compressor with GR readout.
  */
 class VocalCompressor(private val sampleRate: Float) {
     private var env = 0.0f
+    private var grLinSmooth = 1.0f
     @Volatile var lastGainReductionDb: Float = 0.0f
         private set
 
     fun reset() {
         env = 0.0f
+        grLinSmooth = 1.0f
         lastGainReductionDb = 0.0f
     }
 
@@ -149,12 +240,13 @@ class VocalCompressor(private val sampleRate: Float) {
         input: Float,
         thresholdDb: Float,
         ratio: Float,
-        attackMs: Float = 8f,
-        releaseMs: Float = 120f,
+        attackMs: Float = 6f,
+        releaseMs: Float = 115f,
         makeupDb: Float = 0f
     ): Float {
         if (ratio <= 1.01f) {
             lastGainReductionDb = 0.0f
+            grLinSmooth = 1.0f
             return input * dbToLinear(makeupDb)
         }
         val level = abs(input)
@@ -168,13 +260,23 @@ class VocalCompressor(private val sampleRate: Float) {
         }
 
         val envDb = linearToDb(env)
-        val grDb = if (envDb > thresholdDb) {
-            (thresholdDb + (envDb - thresholdDb) / ratio) - envDb
-        } else {
-            0.0f
-        }
+        val knee = 6.0f
+        val over = envDb - thresholdDb
+        val slope = 1.0f - (1.0f / ratio)
+        val grDb = when {
+            2f * over < -knee -> 0f
+            2f * abs(over) <= knee -> {
+                val y = over + knee * 0.5f
+                -slope * (y * y) / (2f * knee)
+            }
+            else -> -over * slope
+        }.coerceIn(-24f, 0f)
+
         lastGainReductionDb = grDb
-        return input * dbToLinear(grDb + makeupDb)
+        val targetGr = dbToLinear(grDb)
+        val c = if (targetGr < grLinSmooth) attackCoeff else releaseCoeff
+        grLinSmooth = c * grLinSmooth + (1f - c) * targetGr
+        return input * grLinSmooth * dbToLinear(makeupDb)
     }
 
     private fun linearToDb(value: Float): Float =
@@ -185,99 +287,122 @@ class VocalCompressor(private val sampleRate: Float) {
 }
 
 /**
- * Real-time zero-allocation dual-grain Hann-window pitch shifter for Vocal Harmony.
- * Supports single harmony voice (+3rd, -3rd, +5th, OCT+) or dual choir (+3rd & +5th).
+ * Fallback Kotlin Stereo Vocal Harmony using 4-point Cubic Hermite interpolation
+ * & pre-bandlimiting (145 Hz HPF + 6.2 kHz LPF). Primary high-speed engine runs in native C++.
  */
 class VocalHarmony(sampleRate: Int) {
-    private val bufSize = 4096
+    private val bufSize = 8192
     private val bufMask = bufSize - 1
-    private val windowSamples = (sampleRate * 0.036f).coerceIn(512f, 2048f)
+    private val baseWindow = (sampleRate * 0.038f).coerceIn(640f, 2600f)
     private val ring = FloatArray(bufSize)
     private var writeIdx = 0
 
-    private var phaseA1 = 0f
-    private var phaseA2 = 0.5f
-    private var phaseB1 = 0.25f
-    private var phaseB2 = 0.75f
+    private val preHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 145f, 0.707f) }
+    private val preLp = BiquadFilter().apply { setLowPass(sampleRate.toFloat(), 6200f, 0.707f) }
+
+    private val ph1 = floatArrayOf(0f, 0.17f, 0.33f)
+    private val ph2 = floatArrayOf(0.5f, 0.67f, 0.83f)
 
     fun reset() {
         ring.fill(0f)
+        preHp.reset()
+        preLp.reset()
         writeIdx = 0
-        phaseA1 = 0f
-        phaseA2 = 0.5f
-        phaseB1 = 0.25f
-        phaseB2 = 0.75f
+        ph1[0] = 0f; ph2[0] = 0.5f
+        ph1[1] = 0.17f; ph2[1] = 0.67f
+        ph1[2] = 0.33f; ph2[2] = 0.83f
     }
 
-    private fun readLinear(delaySamples: Float): Float {
+    private fun readHermite(delaySamples: Float): Float {
         var r = writeIdx.toFloat() - delaySamples
         while (r < 0f) r += bufSize
-        val i0 = floor(r.toDouble()).toInt() and bufMask
-        val i1 = (i0 + 1) and bufMask
-        val frac = r - floor(r.toDouble()).toFloat()
-        return ring[i0] + (ring[i1] - ring[i0]) * frac
+        val i1 = floor(r.toDouble()).toInt() and bufMask
+        val t = r - floor(r.toDouble()).toFloat()
+        val y0 = ring[(i1 - 1) and bufMask]
+        val y1 = ring[i1]
+        val y2 = ring[(i1 + 1) and bufMask]
+        val y3 = ring[(i1 + 2) and bufMask]
+        val c0 = y1
+        val c1 = 0.5f * (y2 - y0)
+        val c2 = y0 - 2.5f * y1 + 2.0f * y2 - 0.5f * y3
+        val c3 = 0.5f * (y3 - y0) + 1.5f * (y1 - y2)
+        return ((c3 * t + c2) * t + c1) * t + c0
     }
 
-    private fun hannWeight(phase: Float): Float {
-        return 0.5f - 0.5f * cos((2.0 * PI * phase).toFloat())
+    private fun hannWeight(phase: Float): Float =
+        0.5f - 0.5f * cos((2.0 * PI * phase).toFloat())
+
+    private fun stepVoice(v: Int, ratio: Float): Float {
+        val win = when {
+            ratio >= 1.6f -> baseWindow * 0.80f
+            ratio <= 0.65f -> baseWindow * 1.25f
+            else -> baseWindow
+        }
+        val w1 = hannWeight(ph1[v])
+        val w2 = hannWeight(ph2[v])
+        val d1 = ph1[v] * win + 24f
+        val d2 = ph2[v] * win + 24f
+        val out = readHermite(d1) * w1 + readHermite(d2) * w2
+        val inc = (1f - ratio) / win
+        ph1[v] = wrapPhase(ph1[v] + inc)
+        ph2[v] = wrapPhase(ph2[v] + inc)
+        return out
     }
 
-    private fun stepVoice(phase1: Float, phase2: Float, ratio: Float): Float {
-        val w1 = hannWeight(phase1)
-        val w2 = hannWeight(phase2)
-        val d1 = phase1 * windowSamples + 16f
-        val d2 = phase2 * windowSamples + 16f
-        return readLinear(d1) * w1 + readLinear(d2) * w2
-    }
+    fun processStereo(input: Float, mode: Int, spread: Float, outPair: FloatArray) {
+        val dry = preLp.process(preHp.process(input))
+        ring[writeIdx] = dry
+        val sp = spread.coerceIn(0f, 1f)
 
-    /**
-     * @param mode 0 = +3rd (+4 st), 1 = -3rd (-3 st), 2 = +5th (+7 st), 3 = OCT+ (+12 st), 4 = DUO (+4 & +7 st)
-     */
-    fun process(input: Float, mode: Int): Float {
-        ring[writeIdx] = input
-
-        val out = when (mode) {
-            0 -> processSingle(semitonesToRatio(4f))
-            1 -> processSingle(semitonesToRatio(-3f))
-            2 -> processSingle(semitonesToRatio(7f))
-            3 -> processSingle(semitonesToRatio(12f))
+        val l: Float
+        val r: Float
+        when (mode) {
+            0 -> { val v = stepVoice(0, semitonesToRatio(4f)); l = v; r = v }
+            1 -> { val v = stepVoice(0, semitonesToRatio(-3f)); l = v; r = v }
+            2 -> { val v = stepVoice(0, semitonesToRatio(7f)); l = v; r = v }
+            3 -> { val v = stepVoice(0, semitonesToRatio(12f)); l = v; r = v }
+            4 -> {
+                val v0 = stepVoice(0, semitonesToRatio(4f))
+                val v1 = stepVoice(1, semitonesToRatio(7f))
+                val m = (v0 + v1) * 0.5f
+                l = (m + (v0 - m) * sp) * 0.72f
+                r = (m + (v1 - m) * sp) * 0.72f
+            }
+            5 -> { val v = stepVoice(0, semitonesToRatio(-12f)); l = v; r = v }
+            6 -> {
+                val v0 = stepVoice(0, semitonesToRatio(0.08f))
+                val v1 = stepVoice(1, semitonesToRatio(-0.08f))
+                val m = (v0 + v1) * 0.5f
+                l = (m + (v0 - m) * sp) * 0.65f
+                r = (m + (v1 - m) * sp) * 0.65f
+            }
+            7 -> {
+                val v0 = stepVoice(0, semitonesToRatio(4f))
+                val v1 = stepVoice(1, semitonesToRatio(7f))
+                val v2 = stepVoice(2, semitonesToRatio(-12f)) * 0.42f
+                val m = (v0 + v1) * 0.5f
+                l = (m + (v0 - m) * sp + v2) * 0.62f
+                r = (m + (v1 - m) * sp + v2) * 0.62f
+            }
             else -> {
-                val r1 = semitonesToRatio(4f)
-                val r2 = semitonesToRatio(7f)
-                val v1 = stepVoice(phaseA1, phaseA2, r1)
-                val v2 = stepVoice(phaseB1, phaseB2, r2)
-                advancePhasesA(r1)
-                advancePhasesB(r2)
-                (v1 + v2) * 0.62f
+                val v0 = stepVoice(0, semitonesToRatio(7f))
+                val v1 = stepVoice(1, semitonesToRatio(-5f))
+                val m = (v0 + v1) * 0.5f
+                l = (m + (v0 - m) * sp) * 0.72f
+                r = (m + (v1 - m) * sp) * 0.72f
             }
         }
 
         writeIdx = (writeIdx + 1) and bufMask
-        return out.coerceIn(-1f, 1f)
-    }
-
-    private fun processSingle(ratio: Float): Float {
-        val v = stepVoice(phaseA1, phaseA2, ratio)
-        advancePhasesA(ratio)
-        return v
-    }
-
-    private fun advancePhasesA(ratio: Float) {
-        val inc = (1f - ratio) / windowSamples
-        phaseA1 = wrapPhase(phaseA1 + inc)
-        phaseA2 = wrapPhase(phaseA2 + inc)
-    }
-
-    private fun advancePhasesB(ratio: Float) {
-        val inc = (1f - ratio) / windowSamples
-        phaseB1 = wrapPhase(phaseB1 + inc)
-        phaseB2 = wrapPhase(phaseB2 + inc)
+        outPair[0] = softLimitSample(l)
+        outPair[1] = softLimitSample(r)
     }
 
     private fun wrapPhase(p: Float): Float {
         var v = p
-        while (v < 0f) v += 1f
-        while (v >= 1f) v -= 1f
+        if (v < 0f) v += 1f
+        if (v >= 1f) v -= 1f
+        if (v < 0f || v >= 1f) v -= floor(v.toDouble()).toFloat()
         return v
     }
 
@@ -285,19 +410,48 @@ class VocalHarmony(sampleRate: Int) {
         2.0.pow(semitones / 12.0).toFloat()
 
     companion object {
-        val MODE_LABELS = arrayOf("+3rd", "-3rd", "+5th", "OCT+", "DUO")
+        val MODE_LABELS = arrayOf("+3rd", "-3rd", "+5th", "OCT+", "DUO", "OCT-", "DBL", "CHOIR", "WIDE5")
+        val MODE_DESCRIPTIONS = arrayOf(
+            "3rd Atas (Harmoni Cerah)",
+            "3rd Bawah (Harmoni Lembut)",
+            "5th Atas (Power Duet)",
+            "Oktaf Atas (+12 st)",
+            "Stereo Duet (+3rd L & +5th R)",
+            "Oktaf Bawah (-12 st Bariton)",
+            "Vocal Doubler (Tebal Stereo)",
+            "Choir 3-Suara (L+R+Oktaf Bawah)",
+            "Wide 5th (+5th L & -4th R)"
+        )
+        val KEY_LABELS = arrayOf("OFF", "C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+        val SCALE_LABELS = arrayOf("MAJ", "MIN")
+
+        fun hzToNoteName(hz: Float): String {
+            if (hz < 70f || hz > 1200f) return "--"
+            val midi = kotlin.math.round(69.0 + 12.0 * kotlin.math.ln(hz / 440.0) / kotlin.math.ln(2.0)).toInt()
+            val names = arrayOf("C", "C#", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B")
+            val n = ((midi % 12) + 12) % 12
+            val oct = (midi / 12) - 1
+            return "${names[n]}$oct"
+        }
     }
 }
 
 /**
- * Lightweight stereo Schroeder-style vocal reverb (4 parallel comb + 2 series all-pass).
- * Pre-allocated buffers — zero GC in real-time audio loop.
+ * Upgraded studio Freeverb-style vocal reverb:
+ * - 22 ms pre-delay so the dry lead vocal stays clear and upfront
+ * - 6 parallel low-pass damped comb filters with explicit stereo spread offset
+ * - 3 series all-pass diffusers for silky, non-metallic tail density
+ * - Tail HPF (~180 Hz) prevents low-end muddiness
  */
-class VocalReverb(sampleRate: Int) {
+class VocalReverb(sampleRate: Int, stereoSpreadSamples: Int = 0) {
     private val scale = sampleRate / 44100.0f
+    private val preDelayBuf = FloatArray((sampleRate * 0.045f).toInt().coerceAtLeast(256))
+    private val preDelaySamples = (sampleRate * 0.022f).toInt().coerceIn(1, preDelayBuf.size - 1)
+    private var preIdx = 0
+    private val tailHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 180f, 0.707f) }
 
     private class Comb(size: Int) {
-        val buffer = FloatArray(size.coerceAtLeast(16))
+        val buffer = FloatArray(size.coerceAtLeast(32))
         var idx = 0
         var dampState = 0f
 
@@ -305,8 +459,7 @@ class VocalReverb(sampleRate: Int) {
             val out = buffer[idx]
             dampState = out * (1f - damp) + dampState * damp
             buffer[idx] = input + dampState * feedback
-            idx++
-            if (idx >= buffer.size) idx = 0
+            if (++idx >= buffer.size) idx = 0
             return out
         }
 
@@ -325,8 +478,7 @@ class VocalReverb(sampleRate: Int) {
             val bufOut = buffer[idx]
             val out = -input + bufOut
             buffer[idx] = input + bufOut * coeff
-            idx++
-            if (idx >= buffer.size) idx = 0
+            if (++idx >= buffer.size) idx = 0
             return out
         }
 
@@ -337,128 +489,162 @@ class VocalReverb(sampleRate: Int) {
     }
 
     private val combs = arrayOf(
-        Comb((1557 * scale).toInt()),
-        Comb((1617 * scale).toInt()),
-        Comb((1491 * scale).toInt()),
-        Comb((1422 * scale).toInt())
+        Comb((1116 * scale).toInt() + stereoSpreadSamples),
+        Comb((1188 * scale).toInt() + stereoSpreadSamples),
+        Comb((1277 * scale).toInt() + stereoSpreadSamples),
+        Comb((1356 * scale).toInt() + stereoSpreadSamples),
+        Comb((1422 * scale).toInt() + stereoSpreadSamples),
+        Comb((1491 * scale).toInt() + stereoSpreadSamples)
     )
     private val allPasses = arrayOf(
-        AllPass((225 * scale).toInt()),
-        AllPass((556 * scale).toInt())
+        AllPass((556 * scale).toInt() + stereoSpreadSamples),
+        AllPass((441 * scale).toInt() + stereoSpreadSamples),
+        AllPass((341 * scale).toInt() + stereoSpreadSamples)
     )
 
     fun reset() {
+        preDelayBuf.fill(0f)
+        preIdx = 0
+        tailHp.reset()
         combs.forEach { it.clear() }
         allPasses.forEach { it.clear() }
     }
 
     fun process(input: Float, roomSize: Float): Float {
-        val feedback = (0.55f + roomSize.coerceIn(0f, 1f) * 0.34f).coerceIn(0.4f, 0.89f)
-        val damp = 0.35f
-        val scaledIn = input * 0.25f
+        // Pre-delay line for crystal-clear vocal separation
+        var rd = preIdx - preDelaySamples
+        if (rd < 0) rd += preDelayBuf.size
+        val preOut = preDelayBuf[rd]
+        preDelayBuf[preIdx] = input
+        if (++preIdx >= preDelayBuf.size) preIdx = 0
+
+        val rs = roomSize.coerceIn(0f, 1f)
+        val feedback = (0.58f + rs * 0.30f).coerceIn(0.45f, 0.89f)
+        val damp = (0.44f - rs * 0.14f).coerceIn(0.24f, 0.50f)
+        val scaledIn = preOut * 0.16f
         var acc = 0f
         for (comb in combs) {
             acc += comb.process(scaledIn, feedback, damp)
         }
         var out = acc
         for (ap in allPasses) {
-            out = ap.process(out)
+            out = ap.process(out, 0.5f)
         }
-        return out.coerceIn(-1f, 1f)
+        return softLimitSample(tailHp.process(out))
     }
 }
 
 /**
- * Feedback-safe mono delay/echo line with high-frequency damping.
- * Separates input send from feedback so the delay never runs away.
+ * Analog-voiced Delay/Echo line with smoothed fractional delay time (no clicks on BPM changes)
+ * and band-limited feedback (HPF ~210 Hz + LPF ~4.4 kHz).
  */
 class EchoDelay(private val sampleRate: Int, maxDelayMs: Int = 650) {
     private val buffer = FloatArray((sampleRate * maxDelayMs / 1000).coerceAtLeast(1024))
     private var writeIndex = 0
     private var lpState = 0f
+    private var hpState = 0f
+    private var smoothDelaySamples = (260f * sampleRate / 1000f)
+    private val lpCoeff = exp(-2.0 * PI * 4400.0 / sampleRate).toFloat()
+    private val hpCoeff = exp(-2.0 * PI * 210.0 / sampleRate).toFloat()
 
     fun reset() {
         buffer.fill(0f)
         writeIndex = 0
         lpState = 0f
+        hpState = 0f
     }
 
     fun process(input: Float, delayMs: Int, feedback: Float): Float {
-        val delaySamples = (delayMs.coerceIn(60, 600) * sampleRate / 1000)
-            .coerceIn(1, buffer.size - 1)
-        var readIndex = writeIndex - delaySamples
-        if (readIndex < 0) readIndex += buffer.size
-        val delayed = buffer[readIndex]
+        val targetSamples = (delayMs.coerceIn(60, 600) * sampleRate / 1000f)
+            .coerceIn(2f, (buffer.size - 2).toFloat())
+        smoothDelaySamples += (targetSamples - smoothDelaySamples) * 0.0025f
 
-        lpState = delayed * 0.72f + lpState * 0.28f
+        var readPos = writeIndex - smoothDelaySamples
+        while (readPos < 0f) readPos += buffer.size
+        val i0 = readPos.toInt() % buffer.size
+        val i1 = (i0 + 1) % buffer.size
+        val frac = readPos - floor(readPos.toDouble()).toFloat()
+        val delayed = buffer[i0] + (buffer[i1] - buffer[i0]) * frac
+
+        // Warm band-limited feedback (analog tape/BBD feel)
+        lpState = lpState * lpCoeff + delayed * (1f - lpCoeff)
+        hpState = hpState * hpCoeff + lpState * (1f - hpCoeff)
+        val filtered = lpState - hpState
+
         val fb = feedback.coerceIn(0f, 0.78f)
-        buffer[writeIndex] = (input + lpState * fb).coerceIn(-1.2f, 1.2f)
+        buffer[writeIndex] = softLimitSample(input + filtered * fb)
 
-        writeIndex++
-        if (writeIndex >= buffer.size) writeIndex = 0
+        if (++writeIndex >= buffer.size) writeIndex = 0
         return delayed
     }
 }
 
-
 /**
- * Lightweight split-band vocal De-Esser (~6.5 kHz sibilance detector).
- * Reduces harsh "s/sh/t" bursts transparently with zero GC in process().
+ * Complementary split-band vocal De-Esser (~6.6 kHz sibilance detector).
+ * Reduces harsh "s/sh/t" bursts with zero phase distortion when idle.
  */
 class VocalDeEsser(sampleRate: Float) {
-    private val hp = BiquadFilter()
+    private val detHp = BiquadFilter()
+    private val lpCoeff = exp(-2.0 * PI * 5200.0 / sampleRate).toFloat()
+    private var lpState = 0f
     private var env = 0f
-    private val atk = exp(-1.0 / (0.0015 * sampleRate)).toFloat()
-    private val rel = exp(-1.0 / (0.045 * sampleRate)).toFloat()
+    private var grSmooth = 1f
+    private val atk = exp(-1.0 / (0.0012 * sampleRate)).toFloat()
+    private val rel = exp(-1.0 / (0.042 * sampleRate)).toFloat()
 
     init {
-        hp.setHighPass(sampleRate, 6200f, 0.9f)
+        detHp.setHighPass(sampleRate, 6200f, 0.9f)
     }
 
     fun reset() {
-        hp.reset()
+        detHp.reset()
+        lpState = 0f
         env = 0f
+        grSmooth = 1f
     }
 
-    /**
-     * @param amount 0.0 (off) .. 1.0 (strong de-essing)
-     */
     fun process(input: Float, amount: Float): Float {
         if (amount <= 0.01f) return input
-        val sib = hp.process(input)
+        val amt = amount.coerceIn(0f, 1f)
+        val sib = detHp.process(input)
         val lvl = abs(sib)
         env = if (lvl > env) atk * env + (1f - atk) * lvl else rel * env + (1f - rel) * lvl
-        val threshold = 0.055f - amount.coerceIn(0f, 1f) * 0.035f
-        val gain = if (env > threshold) {
-            (threshold / (env + 1e-5f)).coerceIn(0.28f, 1f)
-        } else {
-            1f
-        }
-        return (input - sib) + sib * gain
+        val threshold = 0.068f * (1.12f - amt * 0.80f)
+        val targetGr = if (env > threshold) {
+            val over = (env - threshold) / (threshold + 1e-4f)
+            (1f / (1f + over * (1.2f + amt * 2.6f))).coerceIn(0.25f, 1f)
+        } else 1f
+        val c = if (targetGr < grSmooth) atk else rel
+        grSmooth = c * grSmooth + (1f - c) * targetGr
+
+        lpState = lpState * lpCoeff + input * (1f - lpCoeff)
+        val hiBand = input - lpState
+        return lpState + hiBand * grSmooth
     }
 }
 
 /**
- * Transparent vocal Clarity & Air Exciter (~3.2 kHz high-passed subtle harmonic enhancer).
- * Adds studio openness and articulation without harshness; zero GC in process().
+ * Transparent vocal Clarity & Air Exciter (~3.5 kHz high-passed subtle harmonic enhancer).
  */
 class VocalClarityExciter(sampleRate: Float) {
     private val hp = BiquadFilter()
     init {
-        hp.setHighPass(sampleRate, 3200f, 0.707f)
+        hp.setHighPass(sampleRate, 3500f, 0.707f)
     }
     fun reset() { hp.reset() }
     fun process(input: Float, amount: Float): Float {
         if (amount <= 0.01f) return input
+        val amt = amount.coerceIn(0f, 1f)
         val hi = hp.process(input)
-        val excited = kotlin.math.tanh((hi * (1.4f + amount * 2.1f)).toDouble()).toFloat() * 0.55f
-        return input + (excited - hi) * (amount.coerceIn(0f, 1f) * 0.52f)
+        val drive = 1.15f + amt * 1.9f
+        val sat = tanh((hi * drive).toDouble()).toFloat() * (0.58f / (0.65f + amt * 0.35f))
+        return input + (sat - hi * 0.25f) * (amt * 0.48f)
     }
 }
 
 /**
- * Stereo cross-feedback Ping-Pong Delay with analog-style HF damping.
- * Pre-allocated buffers — zero GC in real-time audio loop.
+ * Stereo cross-feedback Ping-Pong Delay with smoothed fractional delay time
+ * and band-limited analog feedback (HPF ~210 Hz + LPF ~4.4 kHz).
  */
 class PingPongDelay(private val sampleRate: Int, maxDelayMs: Int = 950) {
     private val maxSamples = (sampleRate * maxDelayMs / 1000).coerceAtLeast(1024)
@@ -467,38 +653,43 @@ class PingPongDelay(private val sampleRate: Int, maxDelayMs: Int = 950) {
     private var writeIdx = 0
     private var lpL = 0f
     private var lpR = 0f
+    private var hpL = 0f
+    private var hpR = 0f
+    private var smoothDelaySamples = (320f * sampleRate / 1000f)
+    private val lpCoeff = exp(-2.0 * PI * 4400.0 / sampleRate).toFloat()
+    private val hpCoeff = exp(-2.0 * PI * 210.0 / sampleRate).toFloat()
 
     fun reset() {
         bufL.fill(0f)
         bufR.fill(0f)
         writeIdx = 0
-        lpL = 0f
-        lpR = 0f
+        lpL = 0f; lpR = 0f; hpL = 0f; hpR = 0f
     }
 
-    /**
-     * Writes stereo ping-pong output into outPair[0] (L) and outPair[1] (R).
-     */
     fun processStereo(input: Float, delayMs: Int, feedback: Float, spread: Float, outPair: FloatArray) {
-        val delaySamples = (delayMs.coerceIn(60, 900) * sampleRate / 1000)
-            .coerceIn(1, maxSamples - 1)
-        var readIdx = writeIdx - delaySamples
-        if (readIdx < 0) readIdx += maxSamples
+        val targetSamples = (delayMs.coerceIn(60, 900) * sampleRate / 1000f)
+            .coerceIn(2f, (maxSamples - 2).toFloat())
+        smoothDelaySamples += (targetSamples - smoothDelaySamples) * 0.0025f
 
-        val dL = bufL[readIdx]
-        val dR = bufR[readIdx]
+        var readPos = writeIdx - smoothDelaySamples
+        while (readPos < 0f) readPos += maxSamples
+        val i0 = readPos.toInt() % maxSamples
+        val i1 = (i0 + 1) % maxSamples
+        val frac = readPos - floor(readPos.toDouble()).toFloat()
 
-        // HF damping inside feedback loop for warm, musical tails
-        lpL = dL * 0.70f + lpL * 0.30f
-        lpR = dR * 0.70f + lpR * 0.30f
+        val dL = bufL[i0] + (bufL[i1] - bufL[i0]) * frac
+        val dR = bufR[i0] + (bufR[i1] - bufR[i0]) * frac
+
+        lpL = lpL * lpCoeff + dL * (1f - lpCoeff)
+        hpL = hpL * hpCoeff + lpL * (1f - hpCoeff)
+        lpR = lpR * lpCoeff + dR * (1f - lpCoeff)
+        hpR = hpR * hpCoeff + lpR * (1f - hpCoeff)
 
         val fb = feedback.coerceIn(0f, 0.80f)
-        // Cross-feed: Left feeds Right, Right feeds Left
-        bufL[writeIdx] = (input + lpR * fb).coerceIn(-1.2f, 1.2f)
-        bufR[writeIdx] = (lpL * fb).coerceIn(-1.2f, 1.2f)
+        bufL[writeIdx] = softLimitSample(input + (lpR - hpR) * fb)
+        bufR[writeIdx] = softLimitSample((lpL - hpL) * fb)
 
-        writeIdx++
-        if (writeIdx >= maxSamples) writeIdx = 0
+        if (++writeIdx >= maxSamples) writeIdx = 0
 
         val sp = spread.coerceIn(0f, 1f)
         val mono = (dL + dR) * 0.5f
@@ -509,7 +700,6 @@ class PingPongDelay(private val sampleRate: Int, maxDelayMs: Int = 950) {
 
 /**
  * Lush stereo vocal Chorus (dual quadrature LFO modulated delay lines).
- * Pre-allocated buffers — zero GC in real-time audio loop.
  */
 class VocalChorus(private val sampleRate: Int) {
     private val maxSamples = (sampleRate * 0.06f).toInt().coerceAtLeast(1024)
@@ -530,18 +720,18 @@ class VocalChorus(private val sampleRate: Int) {
         val baseDelayMs = 14f
         val modMs = 6.5f * d
 
-        val sL = kotlin.math.sin(phase.toDouble()).toFloat()
-        val sR = kotlin.math.cos(phase.toDouble()).toFloat()
+        val sL = sin(phase.toDouble()).toFloat()
+        val sR = cos(phase.toDouble()).toFloat()
         val dL = ((baseDelayMs + sL * modMs) * sampleRate / 1000f).coerceIn(2f, (maxSamples - 2).toFloat())
         val dR = ((baseDelayMs + sR * modMs) * sampleRate / 1000f).coerceIn(2f, (maxSamples - 2).toFloat())
 
         outPair[0] = readInterp(dL)
         outPair[1] = readInterp(dR)
 
-        writeIdx++
-        if (writeIdx >= maxSamples) writeIdx = 0
-        phase += (2.0 * kotlin.math.PI * r / sampleRate).toFloat()
-        if (phase >= (2.0 * kotlin.math.PI).toFloat()) phase -= (2.0 * kotlin.math.PI).toFloat()
+        if (++writeIdx >= maxSamples) writeIdx = 0
+        phase += (2.0 * PI * r / sampleRate).toFloat()
+        val twoPi = (2.0 * PI).toFloat()
+        if (phase >= twoPi) phase -= twoPi
     }
 
     private fun readInterp(delaySamples: Float): Float {
@@ -549,14 +739,13 @@ class VocalChorus(private val sampleRate: Int) {
         while (idx < 0f) idx += maxSamples
         val i0 = idx.toInt() % maxSamples
         val i1 = (i0 + 1) % maxSamples
-        val frac = idx - idx.toInt()
+        val frac = idx - floor(idx.toDouble()).toFloat()
         return buf[i0] + (buf[i1] - buf[i0]) * frac
     }
 }
 
 /**
  * Stereo Widener using micro-Haas stereo decorrelation + Mid/Side matrix.
- * Pre-allocated buffer — zero GC in real-time audio loop.
  */
 class StereoWidener(private val sampleRate: Int) {
     private val haasSize = (sampleRate * 0.025f).toInt().coerceAtLeast(256)
@@ -575,12 +764,11 @@ class StereoWidener(private val sampleRate: Int) {
 
         val delayed = haasBuf[idx]
         haasBuf[idx] = mid
-        idx++
-        if (idx >= haasSize) idx = 0
+        if (++idx >= haasSize) idx = 0
 
-        val pseudoSide = (delayed - mid) * 0.45f
-        val side = sideBase + pseudoSide * (w * 0.65f)
-        outPair[0] = (mid + side * w).coerceIn(-1.2f, 1.2f)
-        outPair[1] = (mid - side * w).coerceIn(-1.2f, 1.2f)
+        val pseudoSide = (delayed - mid) * 0.42f
+        val side = sideBase + pseudoSide * (min(w, 1.6f) * 0.55f)
+        outPair[0] = softLimitSample(mid + side * w)
+        outPair[1] = softLimitSample(mid - side * w)
     }
 }

@@ -12,17 +12,17 @@ import android.graphics.Shader
 import android.view.MotionEvent
 import android.view.View
 import kotlin.math.abs
-import kotlin.math.exp
 import kotlin.math.ln
-import kotlin.math.log10
 import kotlin.math.pow
 import kotlin.math.roundToInt
+import kotlin.math.sqrt
 
 /**
- * Interactive 7-Band Visual Pro EQ.
- * Bands:
- * 1=SUB (60Hz shelf), 2=LOW (140Hz bell), 3=L-MID (380Hz bell),
- * 4=MID (1kHz bell), 5=U-MID (2.4kHz bell), 6=PRES (4.5kHz bell), 7=AIR (10kHz shelf).
+ * Interactive 7-Band Visual Pro Parametric EQ.
+ * - Renders the EXACT RBJ biquad magnitude response (matching native C++ and Kotlin DSP identically!).
+ * - Shows subtle individual band curves for the selected node.
+ * - Supports real-time 7-band RTA spectrum bars behind the curve.
+ * - Supports drag-to-adjust Freq & Gain, plus tap selection to adjust Q in the dialog toolbar.
  */
 class ParametricEqView(
     context: Context,
@@ -42,6 +42,8 @@ class ParametricEqView(
     private var presDb: Float = 0f,
     private var highFreq: Float = 10000f,
     private var highDb: Float = 0f,
+    private val qs: FloatArray = floatArrayOf(0.707f, 1.1f, 1.35f, 1.1f, 1.3f, 1.25f, 0.707f),
+    private val onBandSelected: ((index: Int, freq: Float, gainDb: Float, q: Float) -> Unit)? = null,
     private val onChanged: (gains: FloatArray, freqs: FloatArray) -> Unit
 ) : View(context) {
 
@@ -66,6 +68,10 @@ class ParametricEqView(
         color = Color.parseColor("#57c7ff"); style = Paint.Style.STROKE; strokeWidth = 4.2f
         strokeJoin = Paint.Join.ROUND; strokeCap = Paint.Cap.ROUND
     }
+    private val singleBandPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE; strokeWidth = 2.4f
+        pathEffect = DashPathEffect(floatArrayOf(6f, 5f), 0f)
+    }
     private val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeGlowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val nodeFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
@@ -76,21 +82,23 @@ class ParametricEqView(
         color = Color.parseColor("#08121c"); textSize = 17f; isFakeBoldText = true; textAlign = Paint.Align.CENTER
     }
     private val readoutPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.parseColor("#d8effe"); textSize = 19f; isFakeBoldText = true; textAlign = Paint.Align.LEFT
+        color = Color.parseColor("#d8effe"); textSize = 18.5f; isFakeBoldText = true; textAlign = Paint.Align.LEFT
     }
     private val rtaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val rtaBars = FloatArray(7)
 
-    fun setRtaLevels(levels: FloatArray) {
-        if (levels.size >= 7) {
-            for (i in 0..6) rtaBars[i] = levels[i].coerceIn(0f, 1f)
-            invalidate()
-        }
-    }
+    // Real RBJ biquad evaluators for exact graph accuracy
+    private val evalSr = 48000f
+    private val evalHpf = BiquadFilter()
+    private val evalBands = Array(7) { BiquadFilter() }
+    private var coeffsDirty = true
 
     private val curvePath = Path()
+    private val bandPath = Path()
     private val fillPath = Path()
     private var activeNode = -1
+    var selectedNode = -1
+        private set
 
     private val padL = 48f
     private val padR = 18f
@@ -112,14 +120,25 @@ class ParametricEqView(
         Color.parseColor("#a78bfa")  // 7 AIR violet
     )
     private val bandNames = arrayOf("SUB", "LOW", "L-MID", "MID", "U-MID", "PRES", "AIR")
-    private val bandFreqMin = floatArrayOf(30f, 80f, 200f, 600f, 1400f, 2800f, 6500f)
-    private val bandFreqMax = floatArrayOf(110f, 260f, 700f, 1800f, 3800f, 7500f, 16000f)
+    private val bandFreqMin = floatArrayOf(30f, 70f, 180f, 500f, 1200f, 2400f, 5500f)
+    private val bandFreqMax = floatArrayOf(160f, 320f, 800f, 2200f, 4500f, 8500f, 16500f)
+
+    fun getBandName(i: Int): String = bandNames.getOrElse(i) { "BAND" }
+    fun getBandQ(i: Int): Float = qs.getOrElse(i) { 1.0f }
+
+    fun setRtaLevels(levels: FloatArray) {
+        if (levels.size >= 7) {
+            for (i in 0..6) rtaBars[i] = levels[i].coerceIn(0f, 1f)
+            invalidate()
+        }
+    }
 
     fun setParams(
         hpfOn: Boolean,
         hpfF: Float,
         gains: FloatArray,
-        freqs: FloatArray? = null
+        freqs: FloatArray? = null,
+        bandQs: FloatArray? = null
     ) {
         hpfEnabled = hpfOn
         hpfFreq = hpfF
@@ -141,7 +160,31 @@ class ParametricEqView(
             presFreq = freqs[5].coerceIn(bandFreqMin[5], bandFreqMax[5])
             highFreq = freqs[6].coerceIn(bandFreqMin[6], bandFreqMax[6])
         }
+        if (bandQs != null && bandQs.size >= 7) {
+            for (i in 0..6) qs[i] = bandQs[i].coerceIn(0.4f, 5.0f)
+        }
+        coeffsDirty = true
         invalidate()
+    }
+
+    fun setBandQ(i: Int, q: Float) {
+        if (i in 0..6) {
+            qs[i] = q.coerceIn(0.4f, if (i == 0 || i == 6) 1.8f else 5.0f)
+            coeffsDirty = true
+            invalidate()
+        }
+    }
+
+    private fun rebuildEvalFilters() {
+        evalHpf.setHighPass(evalSr, hpfFreq.coerceIn(40f, 220f), 0.707f)
+        evalBands[0].setLowShelf(evalSr, subFreq, subDb, qs[0])
+        evalBands[1].setPeaking(evalSr, lowFreq, lowDb, qs[1])
+        evalBands[2].setPeaking(evalSr, lowMidFreq, lowMidDb, qs[2])
+        evalBands[3].setPeaking(evalSr, midFreq, midDb, qs[3])
+        evalBands[4].setPeaking(evalSr, upperMidFreq, upperMidDb, qs[4])
+        evalBands[5].setPeaking(evalSr, presFreq, presDb, qs[5])
+        evalBands[6].setHighShelf(evalSr, highFreq, highDb, qs[6])
+        coeffsDirty = false
     }
 
     private fun getFreq(i: Int): Float = when (i) {
@@ -166,6 +209,7 @@ class ParametricEqView(
             5 -> { presFreq = cf; presDb = cd }
             else -> { highFreq = cf; highDb = cd }
         }
+        coeffsDirty = true
     }
 
     private fun freqToX(freq: Float, w: Float): Float {
@@ -188,38 +232,10 @@ class ParametricEqView(
         return maxDb - t * (maxDb - minDb)
     }
 
-    private fun bellDb(f: Float, center: Float, gain: Float, widthOct: Float): Float {
-        if (abs(gain) < 0.05f) return 0f
-        val d = log10(f / center) / log10(2.0).toFloat()
-        return gain * exp(-(d * d) / (2f * widthOct * widthOct))
-    }
-
-    private fun lowShelfDb(f: Float, corner: Float, gain: Float): Float {
-        if (abs(gain) < 0.05f) return 0f
-        val ratio = (f / corner).coerceAtLeast(0.01f)
-        return gain / (1f + ratio.pow(2.4f))
-    }
-
-    private fun highShelfDb(f: Float, corner: Float, gain: Float): Float {
-        if (abs(gain) < 0.05f) return 0f
-        val ratio = (corner / f).coerceAtLeast(0.01f)
-        return gain / (1f + ratio.pow(2.4f))
-    }
-
     private fun evalResponseDb(f: Float): Float {
         var total = 0f
-        total += lowShelfDb(f, subFreq, subDb)
-        total += bellDb(f, lowFreq, lowDb, 0.58f)
-        total += bellDb(f, lowMidFreq, lowMidDb, 0.52f)
-        total += bellDb(f, midFreq, midDb, 0.52f)
-        total += bellDb(f, upperMidFreq, upperMidDb, 0.48f)
-        total += bellDb(f, presFreq, presDb, 0.50f)
-        total += highShelfDb(f, highFreq, highDb)
-        if (hpfEnabled && f < hpfFreq * 2.5f) {
-            val r = hpfFreq / f.coerceAtLeast(10f)
-            val atten = -10f * log10((1f + r.pow(4f)).toDouble()).toFloat()
-            total += atten.coerceAtLeast(-24f)
-        }
+        for (i in 0..6) total += evalBands[i].getMagnitudeDb(f, evalSr)
+        if (hpfEnabled) total += evalHpf.getMagnitudeDb(f, evalSr).coerceAtLeast(-24f)
         return total.coerceIn(-18f, 18f)
     }
 
@@ -231,6 +247,7 @@ class ParametricEqView(
         val w = width.toFloat()
         val h = height.toFloat()
         if (w < 80f || h < 80f) return
+        if (coeffsDirty) rebuildEvalFilters()
 
         canvas.drawRoundRect(0f, 0f, w, h, 14f, 14f, bgPaint)
         canvas.drawRoundRect(1f, 1f, w - 1f, h - 1f, 14f, 14f, borderPaint)
@@ -254,32 +271,48 @@ class ParametricEqView(
         }
 
         // Header readout
-        val rTxt = if (activeNode in 0 until bandCount) {
-            val d = getDb(activeNode)
+        val focusIdx = if (activeNode in 0 until bandCount) activeNode else selectedNode
+        val rTxt = if (focusIdx in 0 until bandCount) {
+            val d = getDb(focusIdx)
             val sign = if (d > 0f) "+" else ""
-            "Band ${activeNode + 1} (${bandNames[activeNode]}): ${formatFreq(getFreq(activeNode))}  •  $sign${String.format("%.1f", d)} dB"
+            "${focusIdx + 1}:${bandNames[focusIdx]}  ${formatFreq(getFreq(focusIdx))}  $sign${String.format("%.1f", d)} dB  Q=${String.format("%.2f", qs[focusIdx])}"
         } else {
             val hpfTxt = if (hpfEnabled) "HPF ${hpfFreq.toInt()}Hz ON" else "HPF OFF"
-            "7-Band Pro EQ  •  $hpfTxt  •  Geser titik 1–7"
+            "7-Band RBJ EQ  •  $hpfTxt  •  Geser titik 1–7"
         }
         canvas.drawText(rTxt, padL, 23f, readoutPaint)
 
-        // Subtle live RTA spectrum glow bars behind the EQ curve
+        // Live real 7-band RTA spectrum bars
         val chartH = h - padT - padB
         for (i in 0 until bandCount) {
             val lvl = rtaBars[i]
-            if (lvl > 0.02f) {
+            if (lvl > 0.015f) {
                 val cx = freqToX(getFreq(i), w)
-                val barW = ((w - padL - padR) / 14f).coerceIn(14f, 46f)
-                val barTop = (h - padB) - (lvl * chartH * 0.82f)
+                val barW = ((w - padL - padR) / 14f).coerceIn(14f, 44f)
+                val barTop = (h - padB) - (lvl * chartH * 0.85f)
                 val c = nodeColors[i]
-                rtaPaint.color = Color.argb((42 + (lvl * 65f).toInt()).coerceIn(0, 115), Color.red(c), Color.green(c), Color.blue(c))
+                rtaPaint.color = Color.argb((42 + (lvl * 72f).toInt()).coerceIn(0, 120), Color.red(c), Color.green(c), Color.blue(c))
                 canvas.drawRoundRect(cx - barW * 0.5f, barTop, cx + barW * 0.5f, h - padB, 6f, 6f, rtaPaint)
             }
         }
 
-        // Smooth filled EQ curve
-        val steps = 110
+        // Subtle dashed single-band response preview for selected node
+        val steps = 116
+        if (focusIdx in 0 until bandCount && abs(getDb(focusIdx)) > 0.1f) {
+            val bc = nodeColors[focusIdx]
+            singleBandPaint.color = Color.argb(165, Color.red(bc), Color.green(bc), Color.blue(bc))
+            bandPath.reset()
+            for (i in 0..steps) {
+                val t = i.toFloat() / steps
+                val x = padL + t * (w - padL - padR)
+                val f = minFreq * (maxFreq / minFreq).pow(t)
+                val y = dbToY(evalBands[focusIdx].getMagnitudeDb(f, evalSr).coerceIn(-18f, 18f), h)
+                if (i == 0) bandPath.moveTo(x, y) else bandPath.lineTo(x, y)
+            }
+            canvas.drawPath(bandPath, singleBandPaint)
+        }
+
+        // Total exact RBJ filled EQ curve
         val zeroY = dbToY(0f, h)
         curvePath.reset()
         fillPath.reset()
@@ -314,8 +347,9 @@ class ParametricEqView(
             val nx = freqToX(getFreq(i), w)
             val ny = dbToY(getDb(i), h)
             val col = nodeColors[i]
-            val r = if (i == activeNode) 20f else 15.5f
-            nodeGlowPaint.color = Color.argb(if (i == activeNode) 115 else 65, Color.red(col), Color.green(col), Color.blue(col))
+            val isHi = (i == activeNode || i == selectedNode)
+            val r = if (i == activeNode) 20f else if (isHi) 17.5f else 15f
+            nodeGlowPaint.color = Color.argb(if (isHi) 120 else 60, Color.red(col), Color.green(col), Color.blue(col))
             canvas.drawCircle(nx, ny, r + 9f, nodeGlowPaint)
             nodeFillPaint.color = col
             canvas.drawCircle(nx, ny, r, nodeFillPaint)
@@ -336,14 +370,16 @@ class ParametricEqView(
                 for (i in 0 until bandCount) {
                     val dx = event.x - freqToX(getFreq(i), w)
                     val dy = event.y - dbToY(getDb(i), h)
-                    val dist = kotlin.math.sqrt(dx * dx + dy * dy)
+                    val dist = sqrt(dx * dx + dy * dy)
                     if (dist < bestDist) {
                         bestDist = dist
                         bestIdx = i
                     }
                 }
-                if (bestIdx >= 0 && bestDist <= 68f) {
+                if (bestIdx >= 0 && bestDist <= 72f) {
                     activeNode = bestIdx
+                    selectedNode = bestIdx
+                    onBandSelected?.invoke(bestIdx, getFreq(bestIdx), getDb(bestIdx), qs[bestIdx])
                     invalidate()
                     return true
                 }
@@ -353,6 +389,7 @@ class ParametricEqView(
                     val nf = xToFreq(event.x, w)
                     val nd = yToDb(event.y, h)
                     setNode(activeNode, nf, nd)
+                    onBandSelected?.invoke(activeNode, getFreq(activeNode), getDb(activeNode), qs[activeNode])
                     onChanged(
                         floatArrayOf(subDb, lowDb, lowMidDb, midDb, upperMidDb, presDb, highDb),
                         floatArrayOf(subFreq, lowFreq, lowMidFreq, midFreq, upperMidFreq, presFreq, highFreq)

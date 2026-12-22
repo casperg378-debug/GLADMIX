@@ -262,28 +262,11 @@ class MainActivity : Activity() {
             }
         } catch (_: Throwable) {}
 
-        val bassStrength = when (activeMusicEq) {
-            "BASS+" -> 950
-            "DANGDUT" -> 820
-            "ROCK" -> 650
-            "KARAOKE" -> 500
-            "POP" -> 420
-            else -> ((ch.eqSubDb + ch.eqLowDb) * 55f).roundToInt().coerceIn(0, 1000)
-        }
-        val virtStrength = when (activeMusicEq) {
-            "KARAOKE", "ROCK" -> 650
-            "POP", "DANGDUT" -> 480
-            "BASS+" -> 350
-            else -> 0
-        }
-        val loudMb = when (activeMusicEq) {
-            "BASS+" -> 650
-            "DANGDUT" -> 600
-            "ROCK" -> 550
-            "POP" -> 450
-            "KARAOKE" -> 500
-            else -> 0
-        }
+        val mPreset = EqPresetCatalog.findMusic(activeMusicEq)
+        val bassStrength = mPreset?.bassStrength
+            ?: ((ch.eqSubDb + ch.eqLowDb) * 55f).roundToInt().coerceIn(0, 1000)
+        val virtStrength = mPreset?.virtStrength ?: ((ch.musicStereoWidth - 1.0f) * 800f).roundToInt().coerceIn(0, 1000)
+        val loudMb = mPreset?.loudMb ?: 0
         try {
             musicBassFx?.let {
                 it.enabled = fxActive && bassStrength > 0
@@ -865,17 +848,37 @@ class MainActivity : Activity() {
             "LIVE" to "Live Vocal",
             "KARAOKE" to "Karaoke Hall",
             "DUET" to "Duet Harmony",
-            "STUDIO" to "Flat Studio"
+            "CHOIR" to "Choir Stage"
         ).forEachIndexed { idx, (lbl, presetName) ->
             qpRow.addView(makePillBtn(lbl, false, indigoColor) {
                 if (presetManager.applyPreset(presetName, engine)) {
+                    activePresetName = presetName
                     buildFxTab()
                     buildMixerStrips()
+                    buildPresetTab()
                     Toast.makeText(this, "Preset: $presetName", Toast.LENGTH_SHORT).show()
                 }
-            }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { if (idx < 3) rightMargin = dp(5) })
+            }, LinearLayout.LayoutParams(0, dp(33), 1f).apply { if (idx < 3) rightMargin = dp(4) })
         }
         qPresetCard.addView(qpRow)
+        val qpRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(5), 0, 0) }
+        listOf(
+            "DANGDUT" to "Dangdut Live",
+            "VOICE" to "Broadcast Voice",
+            "ACOUSTIC" to "Warm Acoustic",
+            "STUDIO" to "Flat Studio"
+        ).forEachIndexed { idx, (lbl, presetName) ->
+            qpRow2.addView(makePillBtn(lbl, false, cyanColor) {
+                if (presetManager.applyPreset(presetName, engine)) {
+                    activePresetName = presetName
+                    buildFxTab()
+                    buildMixerStrips()
+                    buildPresetTab()
+                    Toast.makeText(this, "Preset: $presetName", Toast.LENGTH_SHORT).show()
+                }
+            }, LinearLayout.LayoutParams(0, dp(33), 1f).apply { if (idx < 3) rightMargin = dp(4) })
+        }
+        qPresetCard.addView(qpRow2)
         val resetBtn = makePillBtn("RESET DEFAULT", false, redColor) {
             AlertDialog.Builder(this)
                 .setTitle("Reset ke Default?")
@@ -1238,20 +1241,120 @@ class MainActivity : Activity() {
                 addSliderRow("Stereo Width", 0, 180, (engine.widenerWidth * 100f).roundToInt(), { "$it%" }) { engine.widenerWidth = it / 100f }
             }
             lower.contains("harm") -> {
-                addSliderRow("Harmony Mix", 0, 100, (engine.harmonyMix * 100f).roundToInt(), { "$it%" }) { engine.harmonyMix = it / 100f }
-                val mRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-                VocalHarmony.MODE_LABELS.forEachIndexed { mIdx, mLbl ->
-                    mRow.addView(makePillBtn(mLbl, engine.harmonyMode == mIdx, indigoColor) {
-                        engine.harmonyMode = mIdx; buildMixerStrips()
-                    }, LinearLayout.LayoutParams(0, dp(32), 1f).apply { rightMargin = dp(3) })
+                val detected = engine.harmonyDetectedHz
+                val noteHint = if (detected > 70f) {
+                    val semiSign = if (engine.harmonyTargetSemi >= 0) "+" else ""
+                    "Terdeteksi: ${VocalHarmony.hzToNoteName(detected)} (${detected.roundToInt()} Hz) • Shift $semiSign${engine.harmonyTargetSemi} st"
+                } else {
+                    "Smart Harmony C++ Stereo • 9 Mode + Auto-Scale Diatonis"
                 }
-                box.addView(mRow)
+                box.addView(TextView(this).apply {
+                    text = noteHint
+                    textSize = 10.5f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(indigoColor)
+                    setPadding(0, dp(2), 0, dp(4))
+                })
+                addSliderRow("Harmony Mix", 0, 100, (engine.harmonyMix * 100f).roundToInt(), { "$it%" }) { engine.harmonyMix = it / 100f }
+                addSliderRow("Tone / Formant (Warm ↔ Bright)", 0, 100, (engine.harmonyTone * 100f).roundToInt(), {
+                    when { it < 38 -> "Warm $it%"; it > 62 -> "Bright $it%"; else -> "Natural $it%" }
+                }) { engine.harmonyTone = it / 100f }
+                addSliderRow("Stereo Spread (Lebar)", 0, 100, (engine.harmonySpread * 100f).roundToInt(), { "$it%" }) { engine.harmonySpread = it / 100f }
+                addSliderRow("Humanize (Detune & Haas)", 0, 100, (engine.harmonyHumanize * 100f).roundToInt(), { "$it%" }) { engine.harmonyHumanize = it / 100f }
+
+                box.addView(TextView(this).apply {
+                    text = "MODE HARMONY"
+                    textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+                    setPadding(0, dp(8), 0, dp(4))
+                })
+                val modeDescTv = TextView(this).apply {
+                    text = VocalHarmony.MODE_DESCRIPTIONS.getOrElse(engine.harmonyMode) { "" }
+                    textSize = 10f; setTextColor(cyanColor); setPadding(0, 0, 0, dp(4))
+                }
+                box.addView(modeDescTv)
+                val modeButtons = mutableListOf<Button>()
+                val refreshModeButtons = {
+                    modeButtons.forEachIndexed { idx, btn ->
+                        val active = (engine.harmonyMode == idx)
+                        btn.setTextColor(if (active) Color.parseColor("#0a1724") else textColor)
+                        btn.background = cardBg(if (active) indigoColor else slotBg, if (active) indigoColor else borderColor, 6, 1)
+                    }
+                    modeDescTv.text = VocalHarmony.MODE_DESCRIPTIONS.getOrElse(engine.harmonyMode) { "" }
+                }
+                VocalHarmony.MODE_LABELS.toList().chunked(5).forEach { chunk ->
+                    val mRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(4)) }
+                    chunk.forEach { mLbl ->
+                        val mIdx = VocalHarmony.MODE_LABELS.indexOf(mLbl)
+                        val btn = makePillBtn(mLbl, engine.harmonyMode == mIdx, indigoColor) {
+                            engine.harmonyMode = mIdx
+                            refreshModeButtons()
+                            buildFxTab()
+                            buildMixerStrips()
+                        }
+                        btn.textSize = 9.5f
+                        modeButtons.add(btn)
+                        mRow.addView(btn, LinearLayout.LayoutParams(0, dp(32), 1f).apply { rightMargin = dp(3) })
+                    }
+                    box.addView(mRow)
+                }
+
+                box.addView(TextView(this).apply {
+                    text = "KUNCI NADA / AUTO-HARMONY DIATONIS"
+                    textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+                    setPadding(0, dp(8), 0, dp(4))
+                })
+                val keyScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+                val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val keyButtons = mutableListOf<Button>()
+                val refreshKeyButtons = {
+                    keyButtons.forEachIndexed { idx, btn ->
+                        val keyVal = idx - 1
+                        val active = (engine.harmonyKeyRoot == keyVal)
+                        btn.setTextColor(if (active) Color.parseColor("#0a1724") else textColor)
+                        btn.background = cardBg(if (active) emeraldColor else slotBg, if (active) emeraldColor else borderColor, 6, 1)
+                    }
+                }
+                VocalHarmony.KEY_LABELS.forEachIndexed { idx, kLbl ->
+                    val keyVal = idx - 1 // -1=OFF, 0..11=C..B
+                    val btn = makePillBtn(kLbl, engine.harmonyKeyRoot == keyVal, emeraldColor) {
+                        engine.harmonyKeyRoot = keyVal
+                        refreshKeyButtons()
+                        buildFxTab()
+                    }
+                    btn.textSize = 9.5f
+                    btn.setPadding(dp(10), dp(4), dp(10), dp(4))
+                    keyButtons.add(btn)
+                    keyRow.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(4) })
+                }
+                keyScroll.addView(keyRow)
+                box.addView(keyScroll)
+
+                val scRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(5), 0, 0) }
+                val scBtns = mutableListOf<Button>()
+                val refreshScaleBtns = {
+                    scBtns.forEachIndexed { sIdx, btn ->
+                        val active = (engine.harmonyScaleType == sIdx)
+                        btn.setTextColor(if (active) Color.parseColor("#0a1724") else textColor)
+                        btn.background = cardBg(if (active) cyanColor else slotBg, if (active) cyanColor else borderColor, 6, 1)
+                    }
+                }
+                listOf("MAJOR (Ceria)", "MINOR (Melankolis)").forEachIndexed { sIdx, sLbl ->
+                    val btn = makePillBtn(sLbl, engine.harmonyScaleType == sIdx, cyanColor) {
+                        engine.harmonyScaleType = sIdx
+                        refreshScaleBtns()
+                        buildFxTab()
+                    }
+                    btn.textSize = 9.5f
+                    scBtns.add(btn)
+                    scRow.addView(btn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (sIdx == 0) rightMargin = dp(4) })
+                }
+                box.addView(scRow)
             }
         }
 
         AlertDialog.Builder(this)
             .setTitle("PLUGIN • $currentName (${if (isOn) "ON" else "BYPASS"})")
-            .setView(box)
+            .setView(ScrollView(this).apply { addView(box) })
             .setPositiveButton("Selesai") { _, _ -> buildMixerStrips() }
             .setNegativeButton(if (isOn) "Bypass" else "Aktifkan") { _, _ ->
                 toggleAction(); buildMixerStrips()
@@ -1294,8 +1397,21 @@ class MainActivity : Activity() {
         val ch = engine.channels[safeIdx]
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(12), dp(8), dp(12), dp(4))
+            setPadding(dp(12), dp(8), dp(12), dp(6))
         }
+
+        // Per-band Q factor editor bar (updates when user selects a node 1..7)
+        var selectedBand = 2 // default L-MID (most common vocal tweak)
+        val qLabelTv = TextView(this).apply {
+            text = "Band 3 (L-MID) • Q = ${String.format("%.2f", ch.getEqQs()[selectedBand])}"
+            textSize = 10.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val qSeek = SeekBar(this).apply {
+            max = 460 // 0.40 .. 5.00
+            progress = ((ch.getEqQs()[selectedBand] - 0.40f) * 100f).roundToInt().coerceIn(0, 460)
+        }
+
         val eqView = ParametricEqView(
             this,
             hpfEnabled = ch.hpfEnabled,
@@ -1313,43 +1429,176 @@ class MainActivity : Activity() {
             presFreq = ch.eqPresFreq,
             presDb = ch.eqPresenceDb,
             highFreq = ch.eqHighFreq,
-            highDb = ch.eqHighDb
+            highDb = ch.eqHighDb,
+            qs = ch.getEqQs(),
+            onBandSelected = { idx, _, _, q ->
+                selectedBand = idx
+                val maxQ = if (idx == 0 || idx == 6) 1.8f else 5.0f
+                qSeek.max = ((maxQ - 0.40f) * 100f).roundToInt()
+                qSeek.progress = ((q - 0.40f) * 100f).roundToInt().coerceIn(0, qSeek.max)
+                qLabelTv.text = "Band ${idx + 1} (${when (idx) { 0 -> "SUB"; 1 -> "LOW"; 2 -> "L-MID"; 3 -> "MID"; 4 -> "U-MID"; 5 -> "PRES"; else -> "AIR" }}) • Q = ${String.format("%.2f", q)}"
+            }
         ) { gains, freqs ->
-            ch.eqSubDb = gains[0]; ch.eqLowDb = gains[1]; ch.eqLowMidDb = gains[2]
-            ch.eqMidDb = gains[3]; ch.eqUpperMidDb = gains[4]; ch.eqPresenceDb = gains[5]; ch.eqHighDb = gains[6]
-            ch.eqSubFreq = freqs[0]; ch.eqLowFreq = freqs[1]; ch.eqLowMidFreq = freqs[2]
-            ch.eqMidFreq = freqs[3]; ch.eqUpperMidFreq = freqs[4]; ch.eqPresFreq = freqs[5]; ch.eqHighFreq = freqs[6]
+            ch.setEqArrays(gains, freqs, null)
             ch.eqEnabled = true
             if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
         }
-        container.addView(eqView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(235)))
+        qSeek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) {
+                if (!fromUser) return
+                val qVal = 0.40f + p / 100f
+                val arr = ch.getEqQs()
+                arr[selectedBand] = qVal
+                ch.setEqArrays(ch.getEqGains(), null, arr)
+                eqView.setBandQ(selectedBand, qVal)
+                qLabelTv.text = "Band ${selectedBand + 1} (${eqView.getBandName(selectedBand)}) • Q = ${String.format("%.2f", qVal)}"
+                ch.eqEnabled = true
+                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+            }
+            override fun onStartTrackingTouch(s: SeekBar?) {}
+            override fun onStopTrackingTouch(s: SeekBar?) {}
+        })
 
-        val applyEqPreset = { g: FloatArray ->
-            ch.eqSubDb = g[0]; ch.eqLowDb = g[1]; ch.eqLowMidDb = g[2]
-            ch.eqMidDb = g[3]; ch.eqUpperMidDb = g[4]; ch.eqPresenceDb = g[5]; ch.eqHighDb = g[6]
-            ch.eqEnabled = true
-            if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
-            eqView.setParams(ch.hpfEnabled, ch.hpfFreq, g)
+        container.addView(eqView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(220)))
+
+        val qBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(6), dp(2), dp(2))
+        }
+        qBar.addView(qLabelTv)
+        qBar.addView(qSeek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1.1f))
+        container.addView(qBar)
+
+        val presetDescTv = TextView(this).apply {
+            text = if (safeIdx == 1) "Pilih dari 20 preset EQ Musik atau 16 preset EQ Vokal:" else "Pilih dari 16 preset EQ Vokal atau 20 preset EQ Musik:"
+            textSize = 9.5f; setTextColor(mutedText); setPadding(dp(2), dp(4), dp(2), dp(4))
+        }
+        container.addView(presetDescTv)
+
+        val applyEqDef = { p: EqPresetDef ->
+            ch.setEqArrays(p.gains, p.freqs, p.qs)
+            ch.eqEnabled = (p.id != "FLAT")
+            if (safeIdx == 0) {
+                if (p.hpfEnabled) { ch.hpfEnabled = true; ch.hpfFreq = p.hpfFreq }
+                engine.syncFilters(0)
+            } else {
+                activeMusicEq = p.id
+                ch.musicVocalCut = p.vocalCut
+                ch.musicBassPunch = p.bassPunch
+                ch.musicStereoWidth = p.stereoWidth
+                applyMusicSystemEq(ch)
+                buildMusicEqRow()
+            }
+            eqView.setParams(ch.hpfEnabled, ch.hpfFreq, p.gains, p.freqs, p.qs)
+            val curQ = ch.getEqQs()[selectedBand]
+            qLabelTv.text = "Band ${selectedBand + 1} (${eqView.getBandName(selectedBand)}) • Q = ${String.format("%.2f", curQ)}"
+            presetDescTv.text = "${p.label}: ${p.desc}"
         }
 
-        val pRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        pRow1.addView(makePillBtn("FLAT", false) { applyEqPreset(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f)) }, LinearLayout.LayoutParams(0, dp(31), 1f).apply { rightMargin = dp(3) })
-        pRow1.addView(makePillBtn("CLARITY", false, cyanColor) { applyEqPreset(floatArrayOf(-3f, -1f, -2.5f, 0.5f, 2f, 3.5f, 2.5f)) }, LinearLayout.LayoutParams(0, dp(31), 1f).apply { rightMargin = dp(3) })
-        pRow1.addView(makePillBtn("WARM", false, amberColor) { applyEqPreset(floatArrayOf(1f, 2.5f, 0.5f, 0f, -1f, -0.5f, 1f)) }, LinearLayout.LayoutParams(0, dp(31), 1f))
-        container.addView(pRow1)
+        // Category tabs: VOKAL (16) / MUSIK (20)
+        var showMusicCat = (safeIdx == 1)
+        val catRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(2), 0, dp(4)) }
+        val gridWrap = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabVocalBtn = makePillBtn("EQ VOKAL (${EqPresetCatalog.vocalPresets.size})", !showMusicCat, cyanColor) {}
+        val tabMusicBtn = makePillBtn("EQ MUSIK (${EqPresetCatalog.musicPresets.size})", showMusicCat, emeraldColor) {}
 
-        val pRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, 0) }
-        pRow2.addView(makePillBtn("AIR+", false, Color.parseColor("#a78bfa")) { applyEqPreset(floatArrayOf(-2f, 0f, -1.5f, 0f, 1.5f, 3f, 5f)) }, LinearLayout.LayoutParams(0, dp(31), 1f).apply { rightMargin = dp(3) })
-        pRow2.addView(makePillBtn("BROADCAST", false, emeraldColor) { applyEqPreset(floatArrayOf(-4f, 2f, -3f, 0.5f, 2.5f, 3f, 2f)) }, LinearLayout.LayoutParams(0, dp(31), 1f).apply { rightMargin = dp(3) })
-        pRow2.addView(makePillBtn("KARAOKE", false, indigoColor) { applyEqPreset(floatArrayOf(-2f, 1f, -2f, 0.5f, 2f, 3.5f, 3f)) }, LinearLayout.LayoutParams(0, dp(31), 1f))
-        container.addView(pRow2)
+        val rebuildPresetGrid = {
+            tabVocalBtn.setTextColor(if (!showMusicCat) Color.parseColor("#0a1724") else textColor)
+            tabVocalBtn.background = cardBg(if (!showMusicCat) cyanColor else slotBg, if (!showMusicCat) cyanColor else borderColor, 6, 1)
+            tabMusicBtn.setTextColor(if (showMusicCat) Color.parseColor("#0a1724") else textColor)
+            tabMusicBtn.background = cardBg(if (showMusicCat) emeraldColor else slotBg, if (showMusicCat) emeraldColor else borderColor, 6, 1)
+
+            gridWrap.removeAllViews()
+            val list = if (showMusicCat) EqPresetCatalog.musicPresets else EqPresetCatalog.vocalPresets
+            list.chunked(4).forEach { rowItems ->
+                val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(3)) }
+                rowItems.forEachIndexed { cIdx, p ->
+                    val isActive = (safeIdx == 1 && activeMusicEq.equals(p.id, ignoreCase = true))
+                    val b = makePillBtn(p.label, isActive, p.accentColor) { applyEqDef(p) }
+                    b.textSize = 8.2f
+                    b.setPadding(dp(2), dp(3), dp(2), dp(3))
+                    row.addView(b, LinearLayout.LayoutParams(0, dp(29), 1f).apply {
+                        if (cIdx < 3) rightMargin = dp(3)
+                    })
+                }
+                // Pad empty slots so columns align cleanly
+                for (pad in rowItems.size until 4) {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(29), 1f))
+                }
+                gridWrap.addView(row)
+            }
+        }
+        tabVocalBtn.setOnClickListener { showMusicCat = false; rebuildPresetGrid() }
+        tabMusicBtn.setOnClickListener { showMusicCat = true; rebuildPresetGrid() }
+        catRow.addView(tabVocalBtn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { rightMargin = dp(4) })
+        catRow.addView(tabMusicBtn, LinearLayout.LayoutParams(0, dp(30), 1f))
+        container.addView(catRow)
+        container.addView(gridWrap)
+        rebuildPresetGrid()
+
+        // Extra channel-specific controls
+        if (safeIdx == 0) {
+            container.addView(TextView(this).apply {
+                text = "LOW CUT / HPF (Potong Rumble Mic)"
+                textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+                setPadding(dp(2), dp(6), 0, dp(3))
+            })
+            val hpfRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            val hpfBtns = mutableListOf<Button>()
+            val freqs = listOf(0, 60, 85, 110, 140)
+            val refreshHpf = {
+                hpfBtns.forEachIndexed { i, b ->
+                    val f = freqs[i]
+                    val on = if (f == 0) !ch.hpfEnabled else (ch.hpfEnabled && ch.hpfFreq.roundToInt() == f)
+                    b.setTextColor(if (on) Color.parseColor("#0a1724") else textColor)
+                    b.background = cardBg(if (on) accentColor else slotBg, if (on) accentColor else borderColor, 6, 1)
+                }
+            }
+            freqs.forEach { f ->
+                val lbl = if (f == 0) "OFF" else "${f}Hz"
+                val b = makePillBtn(lbl, false, accentColor) {
+                    if (f == 0) ch.hpfEnabled = false else { ch.hpfEnabled = true; ch.hpfFreq = f.toFloat() }
+                    engine.syncFilters(0)
+                    eqView.setParams(ch.hpfEnabled, ch.hpfFreq, ch.getEqGains(), ch.getEqFreqs(), ch.getEqQs())
+                    refreshHpf()
+                }
+                b.textSize = 9f
+                hpfBtns.add(b)
+                hpfRow.addView(b, LinearLayout.LayoutParams(0, dp(29), 1f).apply { rightMargin = dp(3) })
+            }
+            refreshHpf()
+            container.addView(hpfRow)
+        } else if (safeIdx == 1) {
+            fun addMusicExtra(lbl: String, maxV: Int, curV: Int, fmt: (Int) -> String, onCh: (Int) -> Unit) {
+                val top = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(dp(2), dp(6), dp(2), dp(1)) }
+                top.addView(TextView(this).apply {
+                    text = lbl; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                })
+                val vTv = TextView(this).apply { text = fmt(curV); textSize = 10f; typeface = Typeface.MONOSPACE; setTextColor(emeraldColor) }
+                top.addView(vTv); container.addView(top)
+                container.addView(SeekBar(this).apply {
+                    max = maxV; progress = curV.coerceIn(0, maxV)
+                    setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(s: SeekBar?, p: Int, fromUser: Boolean) { vTv.text = fmt(p); onCh(p) }
+                        override fun onStartTrackingTouch(s: SeekBar?) {}
+                        override fun onStopTrackingTouch(s: SeekBar?) {}
+                    })
+                })
+            }
+            addMusicExtra("Karaoke Vocal Cut (M/S)", 100, (ch.musicVocalCut * 100f).roundToInt(), { "$it%" }) { ch.musicVocalCut = it / 100f }
+            addMusicExtra("Sub-Bass Punch (72 Hz)", 100, (ch.musicBassPunch * 100f).roundToInt(), { "$it%" }) { ch.musicBassPunch = it / 100f }
+            addMusicExtra("Stereo Width", 180, (ch.musicStereoWidth * 100f).roundToInt(), { "$it%" }) { ch.musicStereoWidth = it / 100f }
+        }
 
         val dlg = AlertDialog.Builder(this)
             .setTitle("PRO EQ 7-BAND • ${ch.name} (${if (ch.eqEnabled) "ON" else "BYPASS"})")
-            .setView(container)
+            .setView(ScrollView(this).apply { addView(container) })
             .setPositiveButton("Selesai") { _, _ -> buildMixerStrips() }
             .setNegativeButton(if (ch.eqEnabled) "Bypass" else "Aktifkan") { _, _ ->
-                ch.eqEnabled = !ch.eqEnabled; if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx); buildMixerStrips()
+                ch.eqEnabled = !ch.eqEnabled
+                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+                buildMixerStrips()
             }
             .setNeutralButton("Ganti / Hapus") { _, _ -> openPluginPicker(safeIdx, slotKey) }
             .create()
@@ -2116,17 +2365,49 @@ class MainActivity : Activity() {
         )
         addFxTilePair(vocalFxGrid, fCh, fWd)
 
-        // Harmony Mode selector row
+        // Harmony Mode selector (2 clean rows for all 9 modes) + Auto-Harmony Key/Scale bar
         hrmModeRow.removeAllViews()
-        VocalHarmony.MODE_LABELS.forEachIndexed { idx, label ->
-            val on = engine.harmonyMode == idx
-            hrmModeRow.addView(makePillBtn(label, on, indigoColor) {
-                engine.harmonyMode = idx
-                buildFxTab()
-            }, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                if (idx < VocalHarmony.MODE_LABELS.size - 1) rightMargin = dp(4)
-            })
+        hrmModeRow.orientation = LinearLayout.VERTICAL
+        VocalHarmony.MODE_LABELS.toList().chunked(5).forEachIndexed { rIdx, chunk ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                if (rIdx > 0) setPadding(0, dp(4), 0, 0)
+            }
+            chunk.forEachIndexed { cIdx, label ->
+                val idx = VocalHarmony.MODE_LABELS.indexOf(label)
+                val on = engine.harmonyMode == idx
+                val btn = makePillBtn(label, on, indigoColor) {
+                    engine.harmonyMode = idx
+                    buildFxTab()
+                }
+                btn.textSize = 9.5f
+                row.addView(btn, LinearLayout.LayoutParams(0, dp(33), 1f).apply {
+                    if (cIdx < chunk.lastIndex) rightMargin = dp(4)
+                })
+            }
+            hrmModeRow.addView(row)
         }
+        val hrmSubBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val keyLbl = if (engine.harmonyKeyRoot < 0) "KEY: OFF" else "KEY: ${VocalHarmony.KEY_LABELS[engine.harmonyKeyRoot + 1]} ${VocalHarmony.SCALE_LABELS[engine.harmonyScaleType]}"
+        hrmSubBar.addView(makePillBtn(keyLbl, engine.harmonyKeyRoot >= 0, emeraldColor) {
+            val next = engine.harmonyKeyRoot + 1
+            engine.harmonyKeyRoot = if (next > 11) -1 else next
+            buildFxTab()
+        }, LinearLayout.LayoutParams(0, dp(30), 1f).apply { rightMargin = dp(4) })
+        hrmSubBar.addView(makePillBtn(if (engine.harmonyScaleType == 0) "MAJOR" else "MINOR", engine.harmonyKeyRoot >= 0, cyanColor) {
+            engine.harmonyScaleType = if (engine.harmonyScaleType == 0) 1 else 0
+            buildFxTab()
+        }, LinearLayout.LayoutParams(0, dp(30), 0.8f).apply { rightMargin = dp(4) })
+        hrmSubBar.addView(makePillBtn("ATUR ▾", false, indigoColor) {
+            showPluginSlotDialog(0, "0_s7", "Harmony", ch0.harmonyEnabled) {
+                ch0.harmonyEnabled = !ch0.harmonyEnabled; fx.harmonyEnabled = ch0.harmonyEnabled; refreshAll()
+            }
+        }, LinearLayout.LayoutParams(0, dp(30), 0.85f))
+        hrmModeRow.addView(hrmSubBar)
 
         // Compact full-width TAP BPM bar
         tapBarSlot.removeAllViews()
@@ -2307,9 +2588,23 @@ class MainActivity : Activity() {
         card.addView(ytWebView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         col.addView(card)
 
-        eqCard.addView(makePanelTitle("PRESET EQ MUSIK (CH 2 ST)", emeraldColor))
-        musicEqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        eqCard.addView(musicEqRow)
+        val mEqHdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        mEqHdr.addView(makePanelTitle("EQ MUSIK (20 PRESET • CH 2)", emeraldColor).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        mEqHdr.addView(makePillBtn("PRO EQ 7-BAND ▾", false, cyanColor) {
+            showVisualEqDialog(1, "1_eq", "Pro EQ 7-Band")
+        }.apply {
+            textSize = 8f
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(25)))
+        eqCard.addView(mEqHdr)
+        musicEqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(2)) }
+        val musicEqScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+            addView(musicEqRow)
+        }
+        eqCard.addView(musicEqScroll)
 
         val localTitle = TextView(this).apply {
             text = "Musik lokal (Native C++ EQ): Belum ada lagu"
@@ -2370,33 +2665,25 @@ class MainActivity : Activity() {
 
     private fun buildMusicEqRow() {
         musicEqRow.removeAllViews()
-        val presets = listOf(
-            "FLAT" to Triple(0f, 0f, 0f),
-            "POP" to Triple(4f, -2f, 5f),
-            "ROCK" to Triple(6f, -3f, 6f),
-            "DANGDUT" to Triple(8f, 2f, 5f),
-            "BASS+" to Triple(11f, -2f, 2f),
-            "KARAOKE" to Triple(5f, -5f, 4f)
-        )
-        presets.forEachIndexed { i, (label, vals) ->
-            val b = makePillBtn(label, activeMusicEq == label, emeraldColor) {
-                activeMusicEq = label
+        EqPresetCatalog.musicPresets.forEachIndexed { i, preset ->
+            val active = activeMusicEq.equals(preset.id, ignoreCase = true)
+            val b = makePillBtn(preset.label, active, preset.accentColor) {
+                activeMusicEq = preset.id
                 val ch1 = engine.channels[1]
-                ch1.eqLowDb = vals.first
-                ch1.eqMidDb = vals.second
-                ch1.eqHighDb = vals.third
-                ch1.eqSubDb = vals.first * 0.6f
-                ch1.eqPresenceDb = vals.third * 0.5f
-                ch1.eqEnabled = (label != "FLAT")
+                ch1.setEqArrays(preset.gains, preset.freqs, preset.qs)
+                ch1.musicVocalCut = preset.vocalCut
+                ch1.musicBassPunch = preset.bassPunch
+                ch1.musicStereoWidth = preset.stereoWidth
+                ch1.eqEnabled = (preset.id != "FLAT")
                 applyMusicSystemEq(ch1)
                 buildMusicEqRow()
-                val note = if (musicEqReady) "aktif" else "perangkat membatasi Equalizer global"
-                Toast.makeText(this, "EQ Musik: $label ($note)", Toast.LENGTH_SHORT).show()
+                val note = if (musicEqReady) "Native + System FX aktif" else "Native C++ EQ aktif"
+                Toast.makeText(this, "EQ Musik: ${preset.label} — ${preset.desc} ($note)", Toast.LENGTH_SHORT).show()
             }
-            b.textSize = 8.5f
-            b.setPadding(dp(3), dp(4), dp(3), dp(4))
-            musicEqRow.addView(b, LinearLayout.LayoutParams(0, dp(34), 1f).apply {
-                if (i < presets.lastIndex) rightMargin = dp(3)
+            b.textSize = 9f
+            b.setPadding(dp(11), dp(4), dp(11), dp(4))
+            musicEqRow.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply {
+                if (i < EqPresetCatalog.musicPresets.lastIndex) rightMargin = dp(4)
             })
         }
     }
@@ -2787,6 +3074,23 @@ class MainActivity : Activity() {
             prefs.putFloat("ch_${idx}_aux2", ch.aux2FxSend)
             prefs.putFloat("ch_${idx}_eqSub", ch.eqSubDb)
             prefs.putFloat("ch_${idx}_eqUM", ch.eqUpperMidDb)
+            prefs.putFloat("ch_${idx}_eqSubF", ch.eqSubFreq)
+            prefs.putFloat("ch_${idx}_eqLF", ch.eqLowFreq)
+            prefs.putFloat("ch_${idx}_eqLMF", ch.eqLowMidFreq)
+            prefs.putFloat("ch_${idx}_eqMF", ch.eqMidFreq)
+            prefs.putFloat("ch_${idx}_eqUMF", ch.eqUpperMidFreq)
+            prefs.putFloat("ch_${idx}_eqPF", ch.eqPresFreq)
+            prefs.putFloat("ch_${idx}_eqHF", ch.eqHighFreq)
+            prefs.putFloat("ch_${idx}_eqSubQ", ch.eqSubQ)
+            prefs.putFloat("ch_${idx}_eqLQ", ch.eqLowQ)
+            prefs.putFloat("ch_${idx}_eqLMQ", ch.eqLowMidQ)
+            prefs.putFloat("ch_${idx}_eqMQ", ch.eqMidQ)
+            prefs.putFloat("ch_${idx}_eqUMQ", ch.eqUpperMidQ)
+            prefs.putFloat("ch_${idx}_eqPQ", ch.eqPresQ)
+            prefs.putFloat("ch_${idx}_eqHQ", ch.eqHighQ)
+            prefs.putFloat("ch_${idx}_mVC", ch.musicVocalCut)
+            prefs.putFloat("ch_${idx}_mBP", ch.musicBassPunch)
+            prefs.putFloat("ch_${idx}_mSW", ch.musicStereoWidth)
             prefs.putBoolean("ch_${idx}_ppEn", ch.pingPongEnabled)
             prefs.putBoolean("ch_${idx}_chEn", ch.chorusEnabled)
             prefs.putBoolean("ch_${idx}_wdEn", ch.widenerEnabled)
@@ -2811,7 +3115,14 @@ class MainActivity : Activity() {
         prefs.putFloat("m_gainR", engine.masterGainR)
         prefs.putFloat("m_revMix", engine.reverbMix)
         prefs.putFloat("m_dlyMix", engine.echoMix)
+        prefs.putFloat("m_hrmMix", engine.harmonyMix)
         prefs.putInt("m_hrmMode", engine.harmonyMode)
+        prefs.putInt("m_hrmKey", engine.harmonyKeyRoot)
+        prefs.putInt("m_hrmScale", engine.harmonyScaleType)
+        prefs.putFloat("m_hrmTone", engine.harmonyTone)
+        prefs.putFloat("m_hrmSpread", engine.harmonySpread)
+        prefs.putFloat("m_hrmHum", engine.harmonyHumanize)
+        prefs.putString("active_music_eq", activeMusicEq)
         prefs.putBoolean("cfg_keepScreen", keepScreenOnEnabled)
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
@@ -2819,7 +3130,7 @@ class MainActivity : Activity() {
         prefs.putString("lbl_vocal", vocalInputLabel)
         prefs.putString("lbl_music", musicInputLabel)
         prefs.putString("lbl_out", masterOutputLabel)
-        prefs.putInt("plugin_schema", 8)
+        prefs.putInt("plugin_schema", 9)
         prefs.putInt("buffer_mode", engine.bufferMode)
         prefs.putFloat("pp_mix", engine.pingPongMix)
         prefs.putFloat("pp_fb", engine.pingPongFeedback)
@@ -2851,6 +3162,23 @@ class MainActivity : Activity() {
             ch.aux2FxSend = p.getFloat("ch_${idx}_aux2", ch.aux2FxSend)
             ch.eqSubDb = p.getFloat("ch_${idx}_eqSub", ch.eqSubDb)
             ch.eqUpperMidDb = p.getFloat("ch_${idx}_eqUM", ch.eqUpperMidDb)
+            ch.eqSubFreq = p.getFloat("ch_${idx}_eqSubF", ch.eqSubFreq)
+            ch.eqLowFreq = p.getFloat("ch_${idx}_eqLF", ch.eqLowFreq)
+            ch.eqLowMidFreq = p.getFloat("ch_${idx}_eqLMF", ch.eqLowMidFreq)
+            ch.eqMidFreq = p.getFloat("ch_${idx}_eqMF", ch.eqMidFreq)
+            ch.eqUpperMidFreq = p.getFloat("ch_${idx}_eqUMF", ch.eqUpperMidFreq)
+            ch.eqPresFreq = p.getFloat("ch_${idx}_eqPF", ch.eqPresFreq)
+            ch.eqHighFreq = p.getFloat("ch_${idx}_eqHF", ch.eqHighFreq)
+            ch.eqSubQ = p.getFloat("ch_${idx}_eqSubQ", ch.eqSubQ)
+            ch.eqLowQ = p.getFloat("ch_${idx}_eqLQ", ch.eqLowQ)
+            ch.eqLowMidQ = p.getFloat("ch_${idx}_eqLMQ", ch.eqLowMidQ)
+            ch.eqMidQ = p.getFloat("ch_${idx}_eqMQ", ch.eqMidQ)
+            ch.eqUpperMidQ = p.getFloat("ch_${idx}_eqUMQ", ch.eqUpperMidQ)
+            ch.eqPresQ = p.getFloat("ch_${idx}_eqPQ", ch.eqPresQ)
+            ch.eqHighQ = p.getFloat("ch_${idx}_eqHQ", ch.eqHighQ)
+            ch.musicVocalCut = p.getFloat("ch_${idx}_mVC", ch.musicVocalCut)
+            ch.musicBassPunch = p.getFloat("ch_${idx}_mBP", ch.musicBassPunch)
+            ch.musicStereoWidth = p.getFloat("ch_${idx}_mSW", ch.musicStereoWidth)
             ch.pingPongEnabled = p.getBoolean("ch_${idx}_ppEn", ch.pingPongEnabled)
             ch.chorusEnabled = p.getBoolean("ch_${idx}_chEn", ch.chorusEnabled)
             ch.widenerEnabled = p.getBoolean("ch_${idx}_wdEn", ch.widenerEnabled)
@@ -2876,7 +3204,14 @@ class MainActivity : Activity() {
         engine.masterGainR = p.getFloat("m_gainR", engine.masterGainR)
         engine.reverbMix = p.getFloat("m_revMix", engine.reverbMix)
         engine.echoMix = p.getFloat("m_dlyMix", engine.echoMix)
-        engine.harmonyMode = p.getInt("m_hrmMode", engine.harmonyMode)
+        engine.harmonyMix = p.getFloat("m_hrmMix", engine.harmonyMix)
+        engine.harmonyMode = p.getInt("m_hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
+        engine.harmonyKeyRoot = p.getInt("m_hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
+        engine.harmonyScaleType = p.getInt("m_hrmScale", engine.harmonyScaleType).coerceIn(0, 1)
+        engine.harmonyTone = p.getFloat("m_hrmTone", engine.harmonyTone).coerceIn(0f, 1f)
+        engine.harmonySpread = p.getFloat("m_hrmSpread", engine.harmonySpread).coerceIn(0f, 1f)
+        engine.harmonyHumanize = p.getFloat("m_hrmHum", engine.harmonyHumanize).coerceIn(0f, 1f)
+        activeMusicEq = p.getString("active_music_eq", activeMusicEq) ?: activeMusicEq
         keepScreenOnEnabled = p.getBoolean("cfg_keepScreen", true)
         hapticEnabled = p.getBoolean("cfg_haptic", true)
         startupSfxEnabled = p.getBoolean("cfg_startupSfx", true)
