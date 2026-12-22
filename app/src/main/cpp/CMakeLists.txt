@@ -9,6 +9,7 @@ add_library(gladmix_dsp SHARED native_dsp.cpp)
 target_compile_options(gladmix_dsp PRIVATE
     -O3
     -ffast-math
+    -fno-finite-math-only
     -fno-exceptions
     -fno-rtti
 )
