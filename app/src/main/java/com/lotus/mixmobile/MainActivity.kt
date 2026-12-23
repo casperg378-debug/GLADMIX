@@ -77,6 +77,10 @@ class MainActivity : Activity() {
     }
     private lateinit var splashEmblem: ImageView
     private lateinit var midiController: MidiControllerManager
+    private var orientationMode: Int = 0 // 0=AUTO, 1=PORTRAIT, 2=LANDSCAPE
+    private var recBtnRef: Button? = null
+    private var recStatusTv: TextView? = null
+    private var mediaProjection: android.media.projection.MediaProjection? = null
     private var midiStatusTv: TextView? = null
     private var midiLastTv: TextView? = null
     private lateinit var statusLed: View
@@ -329,6 +333,14 @@ class MainActivity : Activity() {
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == 303) {
+            if (resultCode == RESULT_OK && data != null) {
+                startWavWithPlaybackCapture(resultCode, data)
+            } else {
+                startWavVocalOnlyFallback("Izin audio sistem ditolak — merekam vokal + efek saja")
+            }
+            return
+        }
         if (requestCode == 202 && resultCode == Activity.RESULT_OK) {
             val uri = data?.data ?: return
             try {
@@ -408,6 +420,9 @@ class MainActivity : Activity() {
             val ytVol = engine.getEffectiveYoutubeVolumePercent()
             if (ytVol != lastSentYtVolume) {
                 pushYoutubeVolume(ytVol)
+            }
+            if (engine.isRecording) {
+                recBtnRef?.text = "STOP • ${formatRecTime(engine.getRecordedSeconds())}"
             }
             uiHandler.postDelayed(this, 33L)
         }
@@ -835,6 +850,83 @@ class MainActivity : Activity() {
             setPadding(dp(2), dp(4), dp(2), 0)
         })
         pCol.addView(uiCtrlCard)
+
+        // Card 2B: FITUR LIVE PRO v1.5.0 (WAV REC, AUTO-DUCK, SCENES, LANDSCAPE)
+        val proLiveCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 11, 1)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.1", cyanColor))
+
+        val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val recBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener { toggleWavRecording() }
+        }
+        recBtnRef = recBtn
+        styleSettingToggle(
+            recBtn,
+            if (engine.isRecording) "STOP • ${formatRecTime(engine.getRecordedSeconds())}" else "REC WAV",
+            engine.isRecording,
+            redColor
+        )
+
+        val duckBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener {
+                when {
+                    !engine.autoDuckEnabled -> { engine.autoDuckEnabled = true; engine.autoDuckDepthDb = 3f }
+                    engine.autoDuckDepthDb < 5f -> { engine.autoDuckDepthDb = 6f }
+                    engine.autoDuckDepthDb < 8f -> { engine.autoDuckDepthDb = 9f }
+                    else -> { engine.autoDuckEnabled = false }
+                }
+                val lbl = if (!engine.autoDuckEnabled) "DUCK: OFF" else "DUCK: -${engine.autoDuckDepthDb.toInt()}dB"
+                styleSettingToggle(this, lbl, engine.autoDuckEnabled, emeraldColor)
+                saveMixerState(false)
+            }
+        }
+        val duckLblInit = if (!engine.autoDuckEnabled) "DUCK: OFF" else "DUCK: -${engine.autoDuckDepthDb.toInt()}dB"
+        styleSettingToggle(duckBtn, duckLblInit, engine.autoDuckEnabled, emeraldColor)
+        proRow1.addView(recBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(6) })
+        proRow1.addView(duckBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        proLiveCard.addView(proRow1)
+
+        val proRow2 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val sceneBtn = makePillBtn("SCENE LAGU", false, accentColor) {
+            showSceneRecallDialog()
+        }
+        val orientLabels = arrayOf("LAYAR: AUTO", "LAYAR: PORT", "LAYAR: LAND")
+        val orientBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener {
+                orientationMode = (orientationMode + 1) % 3
+                applyOrientationMode()
+                styleSettingToggle(this, orientLabels[orientationMode], orientationMode == 2, amberColor)
+                saveMixerState(false)
+            }
+        }
+        styleSettingToggle(orientBtn, orientLabels[orientationMode.coerceIn(0, 2)], orientationMode == 2, amberColor)
+        proRow2.addView(sceneBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(6) })
+        proRow2.addView(orientBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
+        proLiveCard.addView(proRow2)
+
+        val statusTv = TextView(this).apply {
+            text = if (engine.isRecording) "Sedang merekam stereo WAV 16-bit..." else "REC WAV merekam Vokal+FX+YouTube ke Music/GLADMIX • Izinkan dialog audio sistem saat mulai."
+            textSize = 9f
+            setTextColor(mutedText)
+            setPadding(dp(2), dp(6), dp(2), 0)
+        }
+        recStatusTv = statusTv
+        proLiveCard.addView(statusTv)
+        pCol.addView(proLiveCard)
 
         // Card 3: SOUND PAD SFX VOLUME & TES AUDIO
         val sfxCfgCard = LinearLayout(this).apply {
@@ -1292,6 +1384,31 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(18), dp(10), dp(18), dp(6))
         }
+        // A/B Compare quick toggle (instant dry/wet check without closing dialog)
+        var abActive = isOn
+        val abBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD; textSize = 10.5f
+            setOnClickListener {
+                toggleAction()
+                abActive = !abActive
+                text = if (abActive) "A/B COMPARE • B (FX AKTIF)" else "A/B COMPARE • A (BYPASS)"
+                setTextColor(if (abActive) Color.WHITE else amberColor)
+                background = cardBg(
+                    if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
+                    if (abActive) emeraldColor else amberColor,
+                    8, 1
+                )
+                buildMixerStrips()
+            }
+        }
+        abBtn.text = if (abActive) "A/B COMPARE • B (FX AKTIF)" else "A/B COMPARE • A (BYPASS)"
+        abBtn.setTextColor(if (abActive) Color.WHITE else amberColor)
+        abBtn.background = cardBg(
+            if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
+            if (abActive) emeraldColor else amberColor,
+            8, 1
+        )
+        box.addView(abBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply { bottomMargin = dp(6) })
         fun addSliderRow(label: String, minV: Int, maxV: Int, curV: Int, fmt: (Int) -> String, onChange: (Int) -> Unit) {
             val rowTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(2)) }
             val lbl = TextView(this).apply { text = label; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
@@ -3548,6 +3665,9 @@ class MainActivity : Activity() {
         prefs.putString("active_music_eq", activeMusicEq)
         prefs.putString("active_vocal_eq", activeVocalEq)
         prefs.putBoolean("direct_mon_wet", engine.directMonitorWetOnly)
+        prefs.putBoolean("auto_duck_en", engine.autoDuckEnabled)
+        prefs.putFloat("auto_duck_db", engine.autoDuckDepthDb)
+        prefs.putInt("orientation_mode", orientationMode)
         prefs.putBoolean("cfg_keepScreen", keepScreenOnEnabled)
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
@@ -3645,6 +3765,10 @@ class MainActivity : Activity() {
         activeMusicEq = p.getString("active_music_eq", activeMusicEq) ?: activeMusicEq
         activeVocalEq = p.getString("active_vocal_eq", activeVocalEq) ?: activeVocalEq
         engine.directMonitorWetOnly = p.getBoolean("direct_mon_wet", false)
+        engine.autoDuckEnabled = p.getBoolean("auto_duck_en", false)
+        engine.autoDuckDepthDb = p.getFloat("auto_duck_db", 6f).coerceIn(3f, 9f)
+        orientationMode = p.getInt("orientation_mode", 0).coerceIn(0, 2)
+        applyOrientationMode()
         keepScreenOnEnabled = p.getBoolean("cfg_keepScreen", true)
         hapticEnabled = p.getBoolean("cfg_haptic", true)
         startupSfxEnabled = p.getBoolean("cfg_startupSfx", true)
@@ -3682,6 +3806,204 @@ class MainActivity : Activity() {
                 ch.pingPongEnabled = false
             }
         }
+    }
+
+    private fun applyOrientationMode() {
+        requestedOrientation = when (orientationMode) {
+            1 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+            2 -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+            else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        }
+    }
+
+    private fun formatRecTime(sec: Int): String {
+        val m = (sec / 60).coerceAtLeast(0)
+        val s = (sec % 60).coerceAtLeast(0)
+        return String.format(java.util.Locale.US, "%02d:%02d", m, s)
+    }
+
+    private fun createWavTargetFile(): java.io.File {
+        val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+        val dir = java.io.File(getExternalFilesDir(android.os.Environment.DIRECTORY_MUSIC) ?: filesDir, "GLADMIX")
+        return java.io.File(dir, "GLADMIX_$stamp.wav")
+    }
+
+    private fun startWavVocalOnlyFallback(toastMsg: String) {
+        val target = createWavTargetFile()
+        if (engine.startRecording(target, null)) {
+            recBtnRef?.let { styleSettingToggle(it, "STOP • 00:00", true, redColor) }
+            recStatusTv?.text = "Merekam (Vokal+FX): ${target.name}"
+            Toast.makeText(this, toastMsg, Toast.LENGTH_LONG).show()
+        } else {
+            Toast.makeText(this, "Gagal memulai rekaman WAV", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startWavWithPlaybackCapture(resultCode: Int, data: Intent) {
+        try {
+            MixerService.startCapture(this)
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+            val mp = mpm.getMediaProjection(resultCode, data)
+            if (mp == null) {
+                startWavVocalOnlyFallback("AudioCapture tidak tersedia — merekam vokal + efek")
+                return
+            }
+            mediaProjection = mp
+            val pbCapture = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+                val cfg = android.media.AudioPlaybackCaptureConfiguration.Builder(mp)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                    .addMatchingUsage(android.media.AudioAttributes.USAGE_GAME)
+                    .build()
+                val fmt = android.media.AudioFormat.Builder()
+                    .setEncoding(android.media.AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(engine.sampleRate)
+                    .setChannelMask(android.media.AudioFormat.CHANNEL_IN_STEREO)
+                    .build()
+                val minBuf = android.media.AudioRecord.getMinBufferSize(
+                    engine.sampleRate,
+                    android.media.AudioFormat.CHANNEL_IN_STEREO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT
+                ).coerceAtLeast(4096)
+                android.media.AudioRecord.Builder()
+                    .setAudioPlaybackCaptureConfig(cfg)
+                    .setAudioFormat(fmt)
+                    .setBufferSizeInBytes(minBuf * 2)
+                    .build()
+            } else {
+                null
+            }
+            val target = createWavTargetFile()
+            if (engine.startRecording(target, pbCapture)) {
+                recBtnRef?.let { styleSettingToggle(it, "STOP • 00:00", true, redColor) }
+                recStatusTv?.text = "Merekam (Vokal+FX+YouTube): ${target.name}"
+                Toast.makeText(this, "Rekam WAV aktif (Vokal + Musik/YouTube)!", Toast.LENGTH_SHORT).show()
+            } else {
+                try { pbCapture?.release() } catch (_: Throwable) {}
+                try { mp.stop() } catch (_: Throwable) {}
+                mediaProjection = null
+                Toast.makeText(this, "Gagal memulai rekaman WAV", Toast.LENGTH_SHORT).show()
+            }
+        } catch (_: Throwable) {
+            try { mediaProjection?.stop() } catch (_: Throwable) {}
+            mediaProjection = null
+            startWavVocalOnlyFallback("Capture YouTube diblokir sistem — merekam vokal + efek")
+        }
+    }
+
+    private fun toggleWavRecording() {
+        if (engine.isRecording) {
+            val saved = engine.stopRecording()
+            try { mediaProjection?.stop() } catch (_: Throwable) {}
+            mediaProjection = null
+            recBtnRef?.let { styleSettingToggle(it, "REC WAV", false, redColor) }
+            val msg = if (saved != null) "Tersimpan: ${saved.name}" else "Rekaman dihentikan"
+            recStatusTv?.text = msg
+            Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+            return
+        }
+        if (!engine.isRunning) {
+            Toast.makeText(this, "Nyalakan ENGINE dulu sebelum mulai rekam WAV", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.Q) {
+            try {
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                startActivityForResult(mpm.createScreenCaptureIntent(), 303)
+            } catch (_: Throwable) {
+                startWavVocalOnlyFallback("Merekam vokal + efek (tanpa audio sistem)")
+            }
+        } else {
+            startWavVocalOnlyFallback("Android < 10 — merekam vokal + efek")
+        }
+    }
+
+    private fun showSceneRecallDialog() {
+        val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
+        val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
+        val items = mutableListOf<String>("+ Simpan Scene Lagu Baru...")
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i)
+            items.add(o?.optString("name", "Scene ${i + 1}") ?: "Scene ${i + 1}")
+        }
+        AlertDialog.Builder(this)
+            .setTitle("SCENE RECALL (Preset per Lagu)")
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which == 0) {
+                    val et = EditText(this).apply { hint = "Misal: Pop Ballad / Dangdut Live" }
+                    AlertDialog.Builder(this)
+                        .setTitle("Simpan Scene Baru")
+                        .setView(et)
+                        .setPositiveButton("Simpan") { _, _ ->
+                            val name = et.text?.toString()?.trim().orEmpty().ifBlank { "Lagu ${arr.length() + 1}" }
+                            val o = org.json.JSONObject().apply {
+                                put("name", name)
+                                put("vGain", engine.channels[0].gain.toDouble())
+                                put("vInDb", engine.channels[0].inputGainDb.toDouble())
+                                put("mGain", engine.channels[1].gain.toDouble())
+                                put("fxGain", engine.channels[2].gain.toDouble())
+                                put("mL", engine.masterGainL.toDouble())
+                                put("mR", engine.masterGainR.toDouble())
+                                put("revMix", engine.reverbMix.toDouble())
+                                put("revMode", engine.reverbMode)
+                                put("dlyMix", engine.echoMix.toDouble())
+                                put("dlyMs", engine.echoDelayMs)
+                                put("hrmMix", engine.harmonyMix.toDouble())
+                                put("hrmMode", engine.harmonyMode)
+                                put("hrmKey", engine.harmonyKeyRoot)
+                                put("duckEn", engine.autoDuckEnabled)
+                                put("duckDb", engine.autoDuckDepthDb.toDouble())
+                            }
+                            if (arr.length() >= 8) {
+                                val trimmed = org.json.JSONArray()
+                                for (k in 1 until arr.length()) trimmed.put(arr.get(k))
+                                trimmed.put(o)
+                                sp.edit().putString("scenes_json", trimmed.toString()).apply()
+                            } else {
+                                arr.put(o)
+                                sp.edit().putString("scenes_json", arr.toString()).apply()
+                            }
+                            Toast.makeText(this, "Scene '$name' tersimpan!", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Batal", null)
+                        .show()
+                } else {
+                    val idx = which - 1
+                    val o = arr.optJSONObject(idx) ?: return@setItems
+                    val sName = o.optString("name", "Scene")
+                    AlertDialog.Builder(this)
+                        .setTitle("Scene: $sName")
+                        .setPositiveButton("Aktifkan") { _, _ ->
+                            engine.channels[0].gain = o.optDouble("vGain", engine.channels[0].gain.toDouble()).toFloat()
+                            engine.channels[0].inputGainDb = o.optDouble("vInDb", engine.channels[0].inputGainDb.toDouble()).toFloat()
+                            engine.channels[1].gain = o.optDouble("mGain", engine.channels[1].gain.toDouble()).toFloat()
+                            engine.channels[2].gain = o.optDouble("fxGain", engine.channels[2].gain.toDouble()).toFloat()
+                            engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat()
+                            engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat()
+                            engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat()
+                            engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, 3)
+                            engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat()
+                            engine.echoDelayMs = o.optInt("dlyMs", engine.echoDelayMs).coerceIn(60, 600)
+                            engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat()
+                            engine.harmonyMode = o.optInt("hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
+                            engine.harmonyKeyRoot = o.optInt("hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
+                            engine.autoDuckEnabled = o.optBoolean("duckEn", engine.autoDuckEnabled)
+                            engine.autoDuckDepthDb = o.optDouble("duckDb", engine.autoDuckDepthDb.toDouble()).toFloat().coerceIn(3f, 9f)
+                            saveMixerState(false)
+                            refreshAll()
+                            Toast.makeText(this, "Scene '$sName' aktif!", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNegativeButton("Hapus") { _, _ ->
+                            val next = org.json.JSONArray()
+                            for (k in 0 until arr.length()) if (k != idx) next.put(arr.get(k))
+                            sp.edit().putString("scenes_json", next.toString()).apply()
+                            Toast.makeText(this, "Scene '$sName' dihapus", Toast.LENGTH_SHORT).show()
+                        }
+                        .setNeutralButton("Batal", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
     }
 
     private fun showExitDialog() {

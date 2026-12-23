@@ -9,6 +9,11 @@ import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Process
+import java.io.BufferedOutputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.RandomAccessFile
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.PI
 import kotlin.math.abs
@@ -189,6 +194,18 @@ class AudioEngine(private val context: Context) {
     val isNativeDspActive: Boolean get() = NativeDsp.isLoaded
     @Volatile var useAaudio: Boolean = false
     @Volatile var directMonitorWetOnly: Boolean = false
+    @Volatile var autoDuckEnabled: Boolean = false
+    @Volatile var autoDuckDepthDb: Float = 6f
+    @Volatile var autoDuckMultiplier: Float = 1.0f
+
+    // Live Stereo 16-bit WAV Recorder (zero-blocking queue writer)
+    @Volatile var isRecording: Boolean = false
+    @Volatile var recordedBytes: Long = 0L
+    private var recFile: File? = null
+    private val recQueue = ConcurrentLinkedQueue<ByteArray>()
+    private var recThread: Thread? = null
+    @Volatile private var playbackCapture: AudioRecord? = null
+    private var pbBuf = ShortArray(2048)
     @Volatile var isAaudioActive: Boolean = false
         private set
 
@@ -610,6 +627,44 @@ class AudioEngine(private val context: Context) {
                     outputPeakL = max(blockPeakL, outputPeakL * 0.75f)
                     outputPeakR = max(blockPeakR, outputPeakR * 0.75f)
 
+                    // Auto-Ducking Musik (Sidechain from vocal energy)
+                    val duckTarget = if (autoDuckEnabled && ch0Audible && ch0Peak > 0.04f) {
+                        10.0.pow((-autoDuckDepthDb / 20f).toDouble()).toFloat().coerceIn(0.15f, 1.0f)
+                    } else {
+                        1.0f
+                    }
+                    autoDuckMultiplier = if (duckTarget < autoDuckMultiplier) {
+                        autoDuckMultiplier * 0.45f + duckTarget * 0.55f
+                    } else {
+                        autoDuckMultiplier * 0.90f + duckTarget * 0.10f
+                    }
+
+                    // Live WAV Recorder enqueue (vocal+FX + optional YouTube/Media playback capture)
+                    if (isRecording && count > 0) {
+                        val needSamples = count * 2
+                        if (pbBuf.size < needSamples) pbBuf = ShortArray(needSamples)
+                        val pbRec = playbackCapture
+                        var pbRead = 0
+                        if (pbRec != null) {
+                            pbRead = try {
+                                pbRec.read(pbBuf, 0, needSamples, AudioRecord.READ_NON_BLOCKING)
+                            } catch (_: Throwable) { 0 }
+                            if (pbRead < 0) pbRead = 0
+                        }
+                        val pcm = ByteArray(count * 4)
+                        var bi = 0
+                        for (j in 0 until needSamples) {
+                            val pbVal = if (j < pbRead) pbBuf[j].toInt() else 0
+                            val s = (outStereo[j].toInt() + pbVal).coerceIn(-32768, 32767)
+                            pcm[bi++] = (s and 0xFF).toByte()
+                            pcm[bi++] = ((s shr 8) and 0xFF).toByte()
+                        }
+                        if (recQueue.size < 256) {
+                            recQueue.offer(pcm)
+                            recordedBytes += pcm.size.toLong()
+                        }
+                    }
+
                     output.write(outStereo, 0, count * 2, AudioTrack.WRITE_BLOCKING)
                 }
             }, "GladmixAudioEngine").apply { start() }
@@ -625,7 +680,7 @@ class AudioEngine(private val context: Context) {
         val anySolo = channels.any { it.solo }
         val yt = channels[1]
         if (yt.muted || (anySolo && !yt.solo)) return 0
-        return ((yt.gain * masterGain).coerceIn(0f, 1.0f) * 100f).toInt()
+        return ((yt.gain * masterGain * autoDuckMultiplier).coerceIn(0f, 1.0f) * 100f).toInt()
     }
 
     fun applyLiveDeviceRouting() {
@@ -633,7 +688,105 @@ class AudioEngine(private val context: Context) {
         player?.let { it.preferredDevice = preferredOutputDevice }
     }
 
+    fun getRecordedSeconds(): Int {
+        val bps = (sampleRate.coerceAtLeast(8000) * 4L)
+        return (recordedBytes / bps).toInt()
+    }
+
+    fun startRecording(targetFile: File, pbCapture: AudioRecord? = null): Boolean {
+        if (isRecording) return true
+        return try {
+            targetFile.parentFile?.mkdirs()
+            val fos = FileOutputStream(targetFile)
+            val bos = BufferedOutputStream(fos, 16384)
+            writeWavHeader(bos, sampleRate, 2, 16, 0L)
+            bos.flush()
+            playbackCapture = pbCapture
+            try { pbCapture?.startRecording() } catch (_: Throwable) {}
+            recQueue.clear()
+            recFile = targetFile
+            recordedBytes = 0L
+            isRecording = true
+            recThread = Thread({
+                try {
+                    while (isRecording || recQueue.isNotEmpty()) {
+                        val chunk = recQueue.poll()
+                        if (chunk != null) {
+                            bos.write(chunk)
+                        } else {
+                            Thread.sleep(10)
+                        }
+                    }
+                    bos.flush()
+                } catch (_: Throwable) {
+                } finally {
+                    try { bos.close() } catch (_: Throwable) {}
+                }
+            }, "GladmixWavWriter").apply {
+                isDaemon = true
+                start()
+            }
+            true
+        } catch (_: Throwable) {
+            isRecording = false
+            recFile = null
+            false
+        }
+    }
+
+    fun stopRecording(): File? {
+        if (!isRecording && recThread == null) return null
+        isRecording = false
+        val pb = playbackCapture
+        playbackCapture = null
+        if (pb != null) {
+            try { pb.stop() } catch (_: Throwable) {}
+            try { pb.release() } catch (_: Throwable) {}
+        }
+        try { recThread?.join(1000) } catch (_: InterruptedException) {}
+        recThread = null
+        val f = recFile
+        recFile = null
+        if (f != null && f.exists()) {
+            try {
+                val dataLen = (f.length() - 44L).coerceAtLeast(0L)
+                RandomAccessFile(f, "rw").use { raf ->
+                    raf.seek(4)
+                    raf.write(intToLeBytes((dataLen + 36L).toInt()))
+                    raf.seek(40)
+                    raf.write(intToLeBytes(dataLen.toInt()))
+                }
+            } catch (_: Throwable) {}
+        }
+        return f
+    }
+
+    private fun intToLeBytes(v: Int): ByteArray = byteArrayOf(
+        (v and 0xFF).toByte(),
+        ((v shr 8) and 0xFF).toByte(),
+        ((v shr 16) and 0xFF).toByte(),
+        ((v shr 24) and 0xFF).toByte()
+    )
+
+    private fun writeWavHeader(out: BufferedOutputStream, sr: Int, ch: Int, bits: Int, dataLen: Long) {
+        val byteRate = sr * ch * bits / 8
+        val blockAlign = (ch * bits / 8).toShort()
+        out.write("RIFF".toByteArray(Charsets.US_ASCII))
+        out.write(intToLeBytes((dataLen + 36L).toInt()))
+        out.write("WAVEfmt ".toByteArray(Charsets.US_ASCII))
+        out.write(intToLeBytes(16))
+        out.write(byteArrayOf(1, 0)) // PCM
+        out.write(byteArrayOf((ch and 0xFF).toByte(), ((ch shr 8) and 0xFF).toByte()))
+        out.write(intToLeBytes(sr))
+        out.write(intToLeBytes(byteRate))
+        out.write(byteArrayOf((blockAlign.toInt() and 0xFF).toByte(), ((blockAlign.toInt() shr 8) and 0xFF).toByte()))
+        out.write(byteArrayOf((bits and 0xFF).toByte(), ((bits shr 8) and 0xFF).toByte()))
+        out.write("data".toByteArray(Charsets.US_ASCII))
+        out.write(intToLeBytes(dataLen.toInt()))
+    }
+
     fun stop() {
+        stopRecording()
         running.set(false)
         try { worker?.join(600) } catch (_: InterruptedException) {}
         worker = null

@@ -34,10 +34,11 @@ class MixerService : Service() {
 
         val notification = buildNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            val baseType = ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+            val type = if (action == ACTION_START_CAPTURE) {
+                baseType or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PROJECTION
             } else {
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                baseType
             }
             startForeground(NOTIFICATION_ID, notification, type)
         } else {
@@ -83,9 +84,19 @@ class MixerService : Service() {
         private const val NOTIFICATION_ID = 402
         const val ACTION_START = "com.lotus.mixmobile.START_ENGINE"
         const val ACTION_STOP = "com.lotus.mixmobile.STOP_ENGINE"
+        const val ACTION_START_CAPTURE = "com.lotus.mixmobile.START_CAPTURE" 
 
         fun start(context: Context) {
             val intent = Intent(context, MixerService::class.java).apply { action = ACTION_START }
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                context.startForegroundService(intent)
+            } else {
+                context.startService(intent)
+            }
+        }
+
+        fun startCapture(context: Context) {
+            val intent = Intent(context, MixerService::class.java).apply { action = ACTION_START_CAPTURE }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 context.startForegroundService(intent)
             } else {
