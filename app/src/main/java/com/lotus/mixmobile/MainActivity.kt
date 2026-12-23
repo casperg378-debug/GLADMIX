@@ -795,12 +795,6 @@ class MainActivity : Activity() {
         lateinit var btnKeep: Button
         lateinit var btnHapt: Button
         lateinit var btnSfxBoot: Button
-        fun styleSettingToggle(b: Button, label: String, on: Boolean, color: Int) {
-            b.text = "$label: ${if (on) "ON" else "OFF"}"
-            b.textSize = 9.2f
-            b.setTextColor(if (on) Color.WHITE else mutedText)
-            b.background = cardBg(if (on) Color.parseColor("#183247") else slotBg, if (on) color else borderColor, 8, 1)
-        }
         btnKeep = Button(this).apply {
             isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
             setOnClickListener {
@@ -861,7 +855,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.1", cyanColor))
+        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.2", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -3806,6 +3800,13 @@ class MainActivity : Activity() {
                 ch.pingPongEnabled = false
             }
         }
+    }
+
+    private fun styleSettingToggle(b: Button, label: String, on: Boolean, color: Int) {
+        b.text = "$label: ${if (on) "ON" else "OFF"}"
+        b.textSize = 9.2f
+        b.setTextColor(if (on) Color.WHITE else mutedText)
+        b.background = cardBg(if (on) Color.parseColor("#183247") else slotBg, if (on) color else borderColor, 8, 1)
     }
 
     private fun applyOrientationMode() {
