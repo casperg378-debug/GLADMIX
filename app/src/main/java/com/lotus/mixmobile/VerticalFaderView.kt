@@ -98,7 +98,7 @@ class VerticalFaderView(
         val trackHeight = (trackBottom - trackTop).coerceAtLeast(10f)
         val cx = w / 2f
 
-        val barHalf = (w * 0.12f).coerceIn(4.5f * density, 7.5f * density)
+        val barHalf = (w * 0.085f).coerceIn(3.0f * density, 4.6f * density)
         val cornerR = barHalf
 
         // Subtle calibrated tick marks on left & right
@@ -136,17 +136,17 @@ class VerticalFaderView(
 
         if (fillBottom - fillTop > 1f) {
             // Soft outer glow halo
-            glowPaint.color = withAlpha(accentColor, if (isDragging) 95 else 52)
-            rect.set(cx - barHalf - 2.5f * density, fillTop, cx + barHalf + 2.5f * density, fillBottom)
+            glowPaint.color = withAlpha(accentColor, if (isDragging) 115 else 64)
+            rect.set(cx - barHalf - 1.8f * density, fillTop, cx + barHalf + 1.8f * density, fillBottom)
             canvas.drawRoundRect(rect, cornerR + 2f * density, cornerR + 2f * density, glowPaint)
 
             // Luminous gradient bar fill
             fillPaint.shader = LinearGradient(
                 0f, fillTop, 0f, fillBottom,
                 intArrayOf(
-                    withAlpha(accentColor, 240),
-                    withAlpha(accentColor, 175),
-                    withAlpha(accentColor, 85)
+                    Color.WHITE,
+                    withAlpha(accentColor, 235),
+                    withAlpha(accentColor, 110)
                 ),
                 floatArrayOf(0f, 0.55f, 1f),
                 Shader.TileMode.CLAMP
@@ -157,8 +157,8 @@ class VerticalFaderView(
         }
 
         // Crisp glowing thin pill handle indicator bar (Digital Touch-Bar style)
-        val pillHalfW = (w * 0.30f).coerceIn(11f * density, 19f * density)
-        val pillHalfH = (if (isDragging) 4.4f else 3.8f) * density
+        val pillHalfW = (w * 0.25f).coerceIn(9.5f * density, 14.5f * density)
+        val pillHalfH = (if (isDragging) 3.7f else 3.1f) * density
         pillRect.set(cx - pillHalfW, thumbY - pillHalfH, cx + pillHalfW, thumbY + pillHalfH)
 
         // Subtle pill halo

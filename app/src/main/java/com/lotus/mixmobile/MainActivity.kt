@@ -1349,15 +1349,52 @@ class MainActivity : Activity() {
                 val targets = listOf(
                     "MUD" to 280f, "BOX" to 500f, "NASAL" to 1200f, "HARSH" to 3500f, "SIB" to 6200f
                 )
+                val targetBtns = ArrayList<TextView>()
+                var freqSeekRef: android.widget.SeekBar? = null
+                var freqValRef: TextView? = null
+                fun updateDynTargetUi() {
+                    targets.forEachIndexed { i, (_, fHz) ->
+                        val active = kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f
+                        targetBtns[i].background = cardBg(if (active) Color.parseColor("#113148") else Color.parseColor("#101822"), if (active) cyanColor else borderColor, 8, 1)
+                        targetBtns[i].setTextColor(if (active) Color.WHITE else mutedText)
+                    }
+                }
                 targets.forEachIndexed { idx, (lbl, fHz) ->
-                    presetRow.addView(makePillBtn(lbl, kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f, cyanColor) {
+                    val btn = makePillBtn(lbl, kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f, cyanColor) {
                         ch.dynEqFreqHz = fHz
                         ch.dynEqEnabled = true
-                        showPluginSlotDialog(safeIdx, slotKey, currentName, true, toggleAction)
-                    }, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < targets.lastIndex) rightMargin = dp(3) })
+                        freqSeekRef?.progress = (fHz.roundToInt() - 120).coerceIn(0, 6380)
+                        freqValRef?.text = "${fHz.roundToInt()} Hz"
+                        updateDynTargetUi()
+                    }
+                    targetBtns.add(btn)
+                    presetRow.addView(btn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < targets.lastIndex) rightMargin = dp(3) })
                 }
                 box.addView(presetRow)
-                addSliderRow("Frekuensi Target", 120, 6500, ch.dynEqFreqHz.roundToInt(), { "$it Hz" }) { ch.dynEqFreqHz = it.toFloat() }
+                // Frequency slider with direct reference so target pills update it in-place
+                val fTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(2)) }
+                val fLbl = TextView(this).apply { text = "Frekuensi Target"; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
+                val fValTv = TextView(this).apply { text = "${ch.dynEqFreqHz.roundToInt()} Hz"; textSize = 11.5f; typeface = Typeface.MONOSPACE; setTextColor(accentColor) }
+                freqValRef = fValTv
+                fTop.addView(fLbl); fTop.addView(fValTv); box.addView(fTop)
+                val fSb = android.widget.SeekBar(this).apply {
+                    max = 6380
+                    progress = (ch.dynEqFreqHz.roundToInt() - 120).coerceIn(0, 6380)
+                    setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                        override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                            val v = 120 + p
+                            fValTv.text = "$v Hz"
+                            if (fromUser) {
+                                ch.dynEqFreqHz = v.toFloat()
+                                updateDynTargetUi()
+                            }
+                        }
+                        override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
+                        override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
+                    })
+                }
+                freqSeekRef = fSb
+                box.addView(fSb)
                 addSliderRow("Threshold", -40, 0, ch.dynEqThresholdDb.roundToInt(), { "$it dB" }) { ch.dynEqThresholdDb = it.toFloat() }
                 addSliderRow("Max Dynamic Cut", 1, 14, ch.dynEqMaxCutDb.roundToInt(), { "-$it dB" }) { ch.dynEqMaxCutDb = it.toFloat() }
                 addSliderRow("Q / Lebar Band", 7, 40, (ch.dynEqQ * 10f).roundToInt(), { String.format("%.1f", it / 10f) }) { ch.dynEqQ = it / 10f }
@@ -1368,15 +1405,23 @@ class MainActivity : Activity() {
                     textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(emeraldColor); setPadding(0, dp(2), 0, dp(6))
                 })
                 val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                val modeBtns = ArrayList<TextView>()
+                fun updateRevModeUi() {
+                    VocalReverb.MODE_LABELS.forEachIndexed { i, _ ->
+                        val active = engine.reverbMode == i
+                        modeBtns[i].background = cardBg(if (active) Color.parseColor("#0f3a2e") else Color.parseColor("#101822"), if (active) emeraldColor else borderColor, 8, 1)
+                        modeBtns[i].setTextColor(if (active) Color.WHITE else mutedText)
+                    }
+                }
                 VocalReverb.MODE_LABELS.forEachIndexed { idx, label ->
-                    val active = engine.reverbMode == idx
-                    val btn = makePillBtn(label, active, emeraldColor) {
+                    val btn = makePillBtn(label, engine.reverbMode == idx, emeraldColor) {
                         engine.reverbMode = idx
                         fxBusStateRef().reverbEnabled = true
+                        updateRevModeUi()
                         refreshAll()
-                        showPluginSlotDialog(safeIdx, slotKey, currentName, true, toggleAction)
                     }
                     btn.textSize = 9.5f
+                    modeBtns.add(btn)
                     modeRow.addView(btn, LinearLayout.LayoutParams(0, dp(32), 1f).apply {
                         if (idx < VocalReverb.MODE_LABELS.lastIndex) rightMargin = dp(3)
                     })
