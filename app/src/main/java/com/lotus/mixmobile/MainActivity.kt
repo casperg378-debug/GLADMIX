@@ -869,7 +869,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.5", cyanColor))
+        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.6", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -925,6 +925,23 @@ class MainActivity : Activity() {
         proRow2.addView(sceneBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(6) })
         proRow2.addView(orientBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
         proLiveCard.addView(proRow2)
+
+        val aaudioBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener {
+                engine.useAaudio = !engine.useAaudio
+                saveMixerState(false)
+                styleSettingToggle(this, "AAUDIO BASIC (ULTRA-LOW)", engine.useAaudio, cyanColor)
+                val tip = if (engine.useAaudio) {
+                    "AAudio Basic aktif — restart ENGINE (STOP lalu MULAI). Hanya FX dasar."
+                } else {
+                    "Kembali ke Mode Full FX (Harmony, WAV, Auto-Duck) — restart ENGINE."
+                }
+                Toast.makeText(this@MainActivity, tip, Toast.LENGTH_LONG).show()
+            }
+        }
+        styleSettingToggle(aaudioBtn, "AAUDIO BASIC (ULTRA-LOW)", engine.useAaudio, cyanColor)
+        proLiveCard.addView(aaudioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
 
         val statusTv = TextView(this).apply {
             text = if (engine.isRecording) "Sedang merekam stereo WAV 16-bit..." else "REC WAV merekam Vokal+FX+YouTube ke Music/GLADMIX • Izinkan dialog audio sistem saat mulai."
@@ -3692,6 +3709,7 @@ class MainActivity : Activity() {
         prefs.putString("active_music_eq", activeMusicEq)
         prefs.putString("active_vocal_eq", activeVocalEq)
         prefs.putBoolean("direct_mon_wet", engine.directMonitorWetOnly)
+        prefs.putBoolean("use_aaudio_basic", engine.useAaudio)
         prefs.putBoolean("auto_duck_en", engine.autoDuckEnabled)
         prefs.putFloat("auto_duck_db", engine.autoDuckDepthDb)
         prefs.putInt("orientation_mode", orientationMode)
@@ -3792,6 +3810,7 @@ class MainActivity : Activity() {
         activeMusicEq = p.getString("active_music_eq", activeMusicEq) ?: activeMusicEq
         activeVocalEq = p.getString("active_vocal_eq", activeVocalEq) ?: activeVocalEq
         engine.directMonitorWetOnly = p.getBoolean("direct_mon_wet", false)
+        engine.useAaudio = p.getBoolean("use_aaudio_basic", false)
         engine.autoDuckEnabled = p.getBoolean("auto_duck_en", false)
         engine.autoDuckDepthDb = p.getFloat("auto_duck_db", 6f).coerceIn(3f, 9f)
         orientationMode = p.getInt("orientation_mode", 0).coerceIn(0, 2)
