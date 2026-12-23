@@ -549,7 +549,13 @@ class MainActivity : Activity() {
                     val sys = insets.getInsets(
                         android.view.WindowInsets.Type.systemBars() or android.view.WindowInsets.Type.displayCutout()
                     )
-                    v.setPadding(sys.left, sys.top, sys.right, sys.bottom)
+                    val isLandI = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+                    v.setPadding(
+                        if (isLandI) (sys.left / 2) else sys.left,
+                        sys.top,
+                        if (isLandI) (sys.right / 2) else sys.right,
+                        sys.bottom
+                    )
                 } else {
                     @Suppress("DEPRECATION")
                     v.setPadding(
@@ -669,7 +675,7 @@ class MainActivity : Activity() {
         val mixerScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             isFillViewport = true
-            setPadding(dp(6), dp(4), dp(6), dp(4))
+            setPadding(dp(2), dp(4), dp(2), dp(4))
         }
         mixerContainer = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
@@ -863,7 +869,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.3", cyanColor))
+        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.5", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -2256,6 +2262,23 @@ class MainActivity : Activity() {
         mixerContainer.removeAllViews()
         channelMeters.clear()
 
+        val isLandNow = isLandscape()
+        val parentV = mixerContainer.parent as? View
+        val measuredInnerW = if (parentV != null && parentV.width > 0) {
+            parentV.width - parentV.paddingLeft - parentV.paddingRight
+        } else {
+            resources.displayMetrics.widthPixels - dp(4)
+        }
+        val addStripW = dp(if (isLandNow) 44 else 54)
+        val stripGap = dp(if (isLandNow) 4 else 8)
+        val extraCount = extraChannels.size
+        val numGaps = 3 + extraCount + 1 // 3 core + extras + addStrip before master
+        val availW = (measuredInnerW - stripGap * numGaps - addStripW).coerceAtLeast(dp(600))
+        val chStripW = if (isLandNow) (availW * (0.74f / (3 + extraCount))).toInt() else dp(122)
+        val mstStripW = if (isLandNow) (availW - chStripW * (3 + extraCount)).coerceAtLeast(dp(160)) else dp(146)
+        val sharedFaderH = dp(if (isLandNow) 168 else 248)
+        val sharedMeterH = dp(if (isLandNow) 158 else 238)
+
         for (idx in engine.channels.indices) {
             val ch = engine.channels[idx]
             val accent = when (idx) {
@@ -2430,13 +2453,14 @@ class MainActivity : Activity() {
             }
             strip.addView(s3)
 
-            // 4. FADER + VERTICAL OLED METER (stretches to fill all remaining height — zero dead space!)
-            val isLand = isLandscape()
+            // Spacer pushes fader, OLED meter, M/S, and nameplate flush & PIXEL-ALIGNED across all strips
+            strip.addView(View(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+
+            // 4. FADER + VERTICAL OLED METER (shared exact height across VOCAL / MUSIC ST / FX SEND)
             val fz = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
-                setPadding(dp(6), dp(if (isLand) 2 else 6), dp(6), dp(if (isLand) 2 else 6))
-                minimumHeight = dp(if (isLand) 148 else 210)
+                setPadding(dp(6), dp(if (isLandNow) 4 else 6), dp(6), dp(if (isLandNow) 4 else 6))
             }
             val fader = VerticalFaderView(this, 0f, 160f, ch.gain * 100f, accent, { v -> formatDb(v / 100f) }) { v, _ ->
                 ch.gain = v / 100f
@@ -2444,11 +2468,9 @@ class MainActivity : Activity() {
             }
             val meter = VerticalMeterView(this)
             channelMeters.add(meter)
-            val fH = if (isLand) dp(144) else LinearLayout.LayoutParams.MATCH_PARENT
-            val mH = if (isLand) dp(136) else LinearLayout.LayoutParams.MATCH_PARENT
-            fz.addView(fader, LinearLayout.LayoutParams(dp(if (isLand) 46 else 52), fH))
-            fz.addView(meter, LinearLayout.LayoutParams(dp(12), mH).apply { leftMargin = dp(6) })
-            strip.addView(fz, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+            fz.addView(fader, LinearLayout.LayoutParams(dp(if (isLandNow) 48 else 52), sharedFaderH))
+            fz.addView(meter, LinearLayout.LayoutParams(dp(12), sharedMeterH).apply { leftMargin = dp(6) })
+            strip.addView(fz)
 
             // 5. MUTE / SOLO
             val ms = LinearLayout(this).apply {
@@ -2489,7 +2511,7 @@ class MainActivity : Activity() {
             })
             strip.addView(np)
 
-            mixerContainer.addView(strip, LinearLayout.LayoutParams(dp(if (isLandscape()) 164 else 122), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(if (isLandscape()) 6 else 8) })
+            mixerContainer.addView(strip, LinearLayout.LayoutParams(chStripW, LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = stripGap })
         }
 
         // Render user-added custom MIC / FX channels
@@ -2584,20 +2606,20 @@ class MainActivity : Activity() {
             enp.addView(TextView(this).apply { text = ec.name; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER })
             enp.addView(TextView(this).apply { text = "TAHAN: HAPUS"; textSize = 6.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#e0f2fe")); gravity = Gravity.CENTER })
             estrip.addView(enp)
-            mixerContainer.addView(estrip, LinearLayout.LayoutParams(dp(if (isLandscape()) 164 else 122), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(if (isLandscape()) 6 else 8) })
+            mixerContainer.addView(estrip, LinearLayout.LayoutParams(chStripW, LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = stripGap })
         }
 
         // Compact ADD CHANNEL strip
         val addStrip = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER
+            gravity = if (isLandNow) (Gravity.TOP or Gravity.CENTER_HORIZONTAL) else Gravity.CENTER
             background = cardBg(Color.parseColor("#162330"), Color.parseColor("#355270"), 10, 1)
-            setPadding(dp(4), dp(12), dp(4), dp(12))
+            setPadding(dp(4), dp(if (isLandNow) 28 else 12), dp(4), dp(12))
             setOnClickListener { showAddChannelDialog() }
         }
         addStrip.addView(TextView(this).apply { text = "+"; textSize = 26f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor); gravity = Gravity.CENTER })
         addStrip.addView(TextView(this).apply { text = "ADD\nCHANNEL"; textSize = 8f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText); gravity = Gravity.CENTER })
-        mixerContainer.addView(addStrip, LinearLayout.LayoutParams(dp(54), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(8) })
+        mixerContainer.addView(addStrip, LinearLayout.LayoutParams(addStripW, LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = stripGap })
 
         // ==================== MASTER STRIP (DUAL MAIN L / MAIN R) ====================
         val mst = LinearLayout(this).apply {
@@ -2627,12 +2649,11 @@ class MainActivity : Activity() {
         ms2.addView(makeSlotBtn("Soft Limiter", true, emeraldColor) {}, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
         mst.addView(ms2)
 
-        val isLandM = isLandscape()
+        mst.addView(View(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val mfz = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(if (isLandM) 2 else 6), dp(4), dp(if (isLandM) 2 else 6))
-            minimumHeight = dp(if (isLandM) 148 else 210)
+            setPadding(dp(4), dp(if (isLandNow) 4 else 6), dp(4), dp(if (isLandNow) 4 else 6))
         }
         val mL = VerticalMeterView(this)
         val mR = VerticalMeterView(this)
@@ -2644,13 +2665,11 @@ class MainActivity : Activity() {
         val fR = VerticalFaderView(this, 0f, 150f, engine.masterGainR * 100f, cyanColor, { "R${it.roundToInt()}%" }) { v, _ ->
             engine.masterGainR = v / 100f; pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
         }
-        val mfH = if (isLandM) dp(144) else LinearLayout.LayoutParams.MATCH_PARENT
-        val mmH = if (isLandM) dp(136) else LinearLayout.LayoutParams.MATCH_PARENT
-        mfz.addView(mL, LinearLayout.LayoutParams(dp(11), mmH))
-        mfz.addView(fL, LinearLayout.LayoutParams(dp(if (isLandM) 42 else 48), mfH).apply { leftMargin = dp(3) })
-        mfz.addView(fR, LinearLayout.LayoutParams(dp(if (isLandM) 42 else 48), mfH).apply { rightMargin = dp(3) })
-        mfz.addView(mR, LinearLayout.LayoutParams(dp(11), mmH))
-        mst.addView(mfz, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        mfz.addView(mL, LinearLayout.LayoutParams(dp(11), sharedMeterH))
+        mfz.addView(fL, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { leftMargin = dp(3) })
+        mfz.addView(fR, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { rightMargin = dp(3) })
+        mfz.addView(mR, LinearLayout.LayoutParams(dp(11), sharedMeterH))
+        mst.addView(mfz)
 
         val mnp = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -2661,7 +2680,7 @@ class MainActivity : Activity() {
         mnp.addView(TextView(this).apply { text = masterOutputSub; textSize = 7.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#fef3c7")); gravity = Gravity.CENTER })
         mst.addView(mnp)
 
-        mixerContainer.addView(mst, LinearLayout.LayoutParams(dp(if (isLandscape()) 176 else 146), LinearLayout.LayoutParams.MATCH_PARENT))
+        mixerContainer.addView(mst, LinearLayout.LayoutParams(mstStripW, LinearLayout.LayoutParams.MATCH_PARENT))
     }
 
     private fun makeFxToggleTile(
@@ -3829,10 +3848,13 @@ class MainActivity : Activity() {
 
     override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
         super.onConfigurationChanged(newConfig)
-        uiHandler.post {
+        mixerContainer.post {
             buildMixerStrips()
             buildFxTab()
         }
+        mixerContainer.postDelayed({
+            buildMixerStrips()
+        }, 120L)
     }
 
     private fun applyOrientationMode() {
