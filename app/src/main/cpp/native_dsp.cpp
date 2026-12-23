@@ -1426,7 +1426,11 @@ struct AaudioEngineState {
     std::atomic<float> vocalPeak{0.0f};
     std::atomic<float> estLatencyMs{0.0f};
 
+    static constexpr uint64_t kInputRingCapacity = 16384;
     float inBuf[1024]{};
+    float inputRing[kInputRingCapacity]{};
+    std::atomic<uint64_t> inputWritePos{0};
+    std::atomic<uint64_t> inputReadPos{0};
     float echoBuf[48000]{};
     int echoPos = 0;
     float echoLp = 0.0f;
@@ -1446,6 +1450,9 @@ struct AaudioEngineState {
         combR[0].reset(); combR[1].reset();
         apL.reset(); apR.reset();
         std::memset(echoBuf, 0, sizeof(echoBuf));
+        inputWritePos.store(0, std::memory_order_relaxed);
+        inputReadPos.store(0, std::memory_order_relaxed);
+        std::memset(inputRing, 0, sizeof(inputRing));
         echoPos = 0;
         echoLp = 0.0f;
     }
@@ -1461,42 +1468,31 @@ static inline float aaSoftLimit(float x) {
     return sign * (0.85f + 0.15f * std::tanh((ax - 0.85f) / 0.15f));
 }
 
+static aaudio_data_callback_result_t gladmixAaudioInCallback(
+    AAudioStream* /*stream*/, void* userData, void* audioData, int32_t numFrames
+) {
+    auto* st = static_cast<AaudioEngineState*>(userData);
+    const auto* input = static_cast<const float*>(audioData);
+    if (!st || !input || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
+    uint64_t write = st->inputWritePos.load(std::memory_order_relaxed);
+    const uint64_t read = st->inputReadPos.load(std::memory_order_acquire);
+    const uint64_t freeFrames = AaudioEngineState::kInputRingCapacity - (write - read);
+    const int32_t framesToCopy = static_cast<int32_t>(std::min<uint64_t>(
+        static_cast<uint64_t>(numFrames), freeFrames));
+    for (int32_t i = 0; i < framesToCopy; ++i) {
+        st->inputRing[(write + static_cast<uint64_t>(i)) &
+            (AaudioEngineState::kInputRingCapacity - 1)] = input[i];
+    }
+    st->inputWritePos.store(write + static_cast<uint64_t>(framesToCopy), std::memory_order_release);
+    return AAUDIO_CALLBACK_RESULT_CONTINUE;
+}
+
 static aaudio_data_callback_result_t gladmixAaudioOutCallback(
-    AAudioStream* /*stream*/,
-    void* userData,
-    void* audioData,
-    int32_t numFrames
+    AAudioStream* /*stream*/, void* userData, void* audioData, int32_t numFrames
 ) {
     auto* st = static_cast<AaudioEngineState*>(userData);
     auto* out = static_cast<float*>(audioData);
     if (!st || !out || numFrames <= 0) return AAUDIO_CALLBACK_RESULT_CONTINUE;
-
-    const int32_t frames = std::min<int32_t>(numFrames, 1024);
-    int32_t readFrames = 0;
-    if (st->inStream && st->running.load(std::memory_order_relaxed)) {
-        readFrames = AAudioStream_read(st->inStream, st->inBuf, frames, 0);
-        if (readFrames < 0) readFrames = 0;
-    }
-    if (readFrames < frames) {
-        std::memset(st->inBuf + readFrames, 0, static_cast<size_t>(frames - readFrames) * sizeof(float));
-    }
-
-    processVocalBufferInternal(
-        st->inBuf, frames,
-        st->gainLin.load(std::memory_order_relaxed),
-        st->hpfEn.load(std::memory_order_relaxed),
-        st->eqEn.load(std::memory_order_relaxed),
-        st->clarityEn.load(std::memory_order_relaxed),
-        st->clarityAmt.load(std::memory_order_relaxed),
-        st->gateEn.load(std::memory_order_relaxed),
-        st->gateThr.load(std::memory_order_relaxed),
-        st->deEssEn.load(std::memory_order_relaxed),
-        st->deEssAmt.load(std::memory_order_relaxed),
-        st->compEn.load(std::memory_order_relaxed),
-        st->compThrDb.load(std::memory_order_relaxed),
-        st->compRatio.load(std::memory_order_relaxed),
-        st->compMakeupDb.load(std::memory_order_relaxed)
-    );
 
     const float vGain = st->vocalGain.load(std::memory_order_relaxed);
     const float vPan = std::max(-1.0f, std::min(1.0f, st->vocalPan.load(std::memory_order_relaxed)));
@@ -1504,7 +1500,6 @@ static aaudio_data_callback_result_t gladmixAaudioOutCallback(
     const float panR = std::sin((vPan + 1.0f) * 0.78539816f);
     const float mL = st->masterGainL.load(std::memory_order_relaxed);
     const float mR = st->masterGainR.load(std::memory_order_relaxed);
-
     const float revAmt = st->reverbSend.load(std::memory_order_relaxed) * st->reverbMix.load(std::memory_order_relaxed);
     const float revFb = 0.50f + 0.36f * std::max(0.0f, std::min(1.0f, st->reverbRoom.load(std::memory_order_relaxed)));
     const float dlyAmt = st->echoSend.load(std::memory_order_relaxed) * st->echoMix.load(std::memory_order_relaxed);
@@ -1512,42 +1507,64 @@ static aaudio_data_callback_result_t gladmixAaudioOutCallback(
     const int dlySamples = std::max(64, std::min(47900, static_cast<int>(st->echoDelayMs.load(std::memory_order_relaxed) * 0.001f * st->sampleRate)));
 
     float peakL = 0.0f, peakR = 0.0f, vPeak = 0.0f;
-    for (int32_t i = 0; i < frames; ++i) {
-        const float dry = st->inBuf[i] * vGain;
-        const float ad = std::fabs(dry);
-        if (ad > vPeak) vPeak = ad;
-
-        float dlyOut = 0.0f;
-        if (dlyAmt > 0.001f) {
-            int rIdx = st->echoPos - dlySamples;
-            if (rIdx < 0) rIdx += 48000;
-            dlyOut = st->echoBuf[rIdx];
-            st->echoLp = st->echoLp * 0.55f + dlyOut * 0.45f;
-            st->echoBuf[st->echoPos] = dry + st->echoLp * dlyFb;
-            if (++st->echoPos >= 48000) st->echoPos = 0;
+    int32_t offset = 0;
+    while (offset < numFrames) {
+        const int32_t frames = std::min<int32_t>(1024, numFrames - offset);
+        const uint64_t read = st->inputReadPos.load(std::memory_order_relaxed);
+        const uint64_t write = st->inputWritePos.load(std::memory_order_acquire);
+        const int32_t available = static_cast<int32_t>(std::min<uint64_t>(
+            static_cast<uint64_t>(frames), write - read));
+        for (int32_t i = 0; i < available; ++i) {
+            st->inBuf[i] = st->inputRing[(read + static_cast<uint64_t>(i)) &
+                (AaudioEngineState::kInputRingCapacity - 1)];
         }
-
-        float revL = 0.0f, revR = 0.0f;
-        if (revAmt > 0.001f) {
-            const float revIn = dry + dlyOut * 0.25f;
-            revL = (st->combL[0].tick(revIn, revFb, 0.28f) + st->combL[1].tick(revIn, revFb, 0.30f)) * 0.35f;
-            revR = (st->combR[0].tick(revIn, revFb, 0.28f) + st->combR[1].tick(revIn, revFb, 0.30f)) * 0.35f;
-            revL = st->apL.tick(revL);
-            revR = st->apR.tick(revR);
+        if (available < frames) {
+            std::memset(st->inBuf + available, 0, static_cast<size_t>(frames - available) * sizeof(float));
         }
+        st->inputReadPos.store(read + static_cast<uint64_t>(available), std::memory_order_release);
 
-        const float l = aaSoftLimit((dry * panL + dlyOut * dlyAmt + revL * revAmt) * mL);
-        const float r = aaSoftLimit((dry * panR + dlyOut * dlyAmt + revR * revAmt) * mR);
-        out[i * 2] = l;
-        out[i * 2 + 1] = r;
-        const float al = std::fabs(l), ar = std::fabs(r);
-        if (al > peakL) peakL = al;
-        if (ar > peakR) peakR = ar;
+        processVocalBufferInternal(
+            st->inBuf, frames,
+            st->gainLin.load(std::memory_order_relaxed),
+            st->hpfEn.load(std::memory_order_relaxed),
+            st->eqEn.load(std::memory_order_relaxed),
+            st->clarityEn.load(std::memory_order_relaxed),
+            st->clarityAmt.load(std::memory_order_relaxed),
+            st->gateEn.load(std::memory_order_relaxed),
+            st->gateThr.load(std::memory_order_relaxed),
+            st->deEssEn.load(std::memory_order_relaxed),
+            st->deEssAmt.load(std::memory_order_relaxed),
+            st->compEn.load(std::memory_order_relaxed),
+            st->compThrDb.load(std::memory_order_relaxed),
+            st->compRatio.load(std::memory_order_relaxed),
+            st->compMakeupDb.load(std::memory_order_relaxed)
+        );
+        for (int32_t i = 0; i < frames; ++i) {
+            const float dry = st->inBuf[i] * vGain;
+            vPeak = std::max(vPeak, std::fabs(dry));
+            float dlyOut = 0.0f;
+            if (dlyAmt > 0.001f) {
+                int rIdx = st->echoPos - dlySamples;
+                if (rIdx < 0) rIdx += 48000;
+                dlyOut = st->echoBuf[rIdx];
+                st->echoLp = st->echoLp * 0.55f + dlyOut * 0.45f;
+                st->echoBuf[st->echoPos] = dry + st->echoLp * dlyFb;
+                if (++st->echoPos >= 48000) st->echoPos = 0;
+            }
+            float revL = 0.0f, revR = 0.0f;
+            if (revAmt > 0.001f) {
+                const float revIn = dry + dlyOut * 0.25f;
+                revL = (st->combL[0].tick(revIn, revFb, 0.28f) + st->combL[1].tick(revIn, revFb, 0.30f)) * 0.35f;
+                revR = (st->combR[0].tick(revIn, revFb, 0.28f) + st->combR[1].tick(revIn, revFb, 0.30f)) * 0.35f;
+                revL = st->apL.tick(revL); revR = st->apR.tick(revR);
+            }
+            const float l = aaSoftLimit((dry * panL + dlyOut * dlyAmt + revL * revAmt) * mL);
+            const float r = aaSoftLimit((dry * panR + dlyOut * dlyAmt + revR * revAmt) * mR);
+            out[(offset + i) * 2] = l; out[(offset + i) * 2 + 1] = r;
+            peakL = std::max(peakL, std::fabs(l)); peakR = std::max(peakR, std::fabs(r));
+        }
+        offset += frames;
     }
-    if (numFrames > frames) {
-        std::memset(out + frames * 2, 0, static_cast<size_t>((numFrames - frames) * 2) * sizeof(float));
-    }
-
     st->outPeakL.store(peakL, std::memory_order_relaxed);
     st->outPeakR.store(peakR, std::memory_order_relaxed);
     st->vocalPeak.store(vPeak, std::memory_order_relaxed);
@@ -1602,7 +1619,8 @@ Java_com_lotus_mixmobile_NativeDsp_nativeAaudioStart(
 
     const int32_t outSr = AAudioStream_getSampleRate(gAa.outStream);
     const int32_t outBurst = std::max<int32_t>(32, AAudioStream_getFramesPerBurst(gAa.outStream));
-    const int32_t mult = (bufferMode == 0) ? 2 : ((bufferMode == 1) ? 3 : 4);
+    // Keep the low-latency path at two hardware bursts; SAFE uses three for stability.
+    const int32_t mult = (bufferMode == 2) ? 3 : 2;
     AAudioStream_setBufferSizeInFrames(gAa.outStream, outBurst * mult);
     gAa.initFx(outSr);
 
@@ -1615,6 +1633,7 @@ Java_com_lotus_mixmobile_NativeDsp_nativeAaudioStart(
     AAudioStreamBuilder_setPerformanceMode(inBuilder, AAUDIO_PERFORMANCE_MODE_LOW_LATENCY);
     AAudioStreamBuilder_setSharingMode(inBuilder, AAUDIO_SHARING_MODE_EXCLUSIVE);
     AAudioStreamBuilder_setInputPreset(inBuilder, AAUDIO_INPUT_PRESET_UNPROCESSED);
+    AAudioStreamBuilder_setDataCallback(inBuilder, gladmixAaudioInCallback, &gAa);
     if (inputDeviceId > 0) AAudioStreamBuilder_setDeviceId(inBuilder, inputDeviceId);
 
     res = AAudioStreamBuilder_openStream(inBuilder, &gAa.inStream);
@@ -1628,7 +1647,9 @@ Java_com_lotus_mixmobile_NativeDsp_nativeAaudioStart(
 
     const int32_t inBurst = std::max<int32_t>(32, AAudioStream_getFramesPerBurst(gAa.inStream));
     AAudioStream_setBufferSizeInFrames(gAa.inStream, inBurst * mult);
-    const float latMs = (static_cast<float>(outBurst * mult + inBurst * mult) * 1000.0f) / static_cast<float>(outSr > 0 ? outSr : 48000);
+    const int32_t actualOutFrames = std::max<int32_t>(outBurst, AAudioStream_getBufferSizeInFrames(gAa.outStream));
+    const int32_t actualInFrames = std::max<int32_t>(inBurst, AAudioStream_getBufferSizeInFrames(gAa.inStream));
+    const float latMs = (static_cast<float>(actualOutFrames + actualInFrames) * 1000.0f) / static_cast<float>(outSr > 0 ? outSr : 48000);
     gAa.estLatencyMs.store(latMs, std::memory_order_relaxed);
 
     gAa.running.store(true, std::memory_order_release);
