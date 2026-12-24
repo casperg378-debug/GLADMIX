@@ -104,10 +104,15 @@ class MainActivity : Activity() {
     private var keepScreenOnEnabled: Boolean = true
     private var hapticEnabled: Boolean = true
     private var startupSfxEnabled: Boolean = true
+    private var startupVoPlayer: MediaPlayer? = null
     private var faderLocked: Boolean = false
     private val faderViews = mutableListOf<VerticalFaderView>()
     private var lastLockToastMs = 0L
     private var btnFaderLockRef: Button? = null
+    private var topFaderLockBtn: Button? = null
+    private var ytVideoPlaying: Boolean = false
+    private var localMusicPlaying: Boolean = false
+    private var lastYtPollMs: Long = 0L
     private var sfxVolume: Float = 0.90f
     private lateinit var presetListContainer: LinearLayout
     private lateinit var deviceSummary: TextView
@@ -366,7 +371,7 @@ class MainActivity : Activity() {
             val targetMusicRaw = when {
                 !ytActive -> 0f
                 musicVizActive && rawMusicPeak > 0.015f -> rawMusicPeak
-                musicPlaying -> {
+                (ytVideoPlaying || localMusicPlaying) && musicPlaying -> {
                     fallbackPhase += 0.36f
                     val beat = (kotlin.math.sin(fallbackPhase) * 0.5f + 0.5f) * 0.42f +
                         (kotlin.math.sin(fallbackPhase * 2.3f) * 0.5f + 0.5f) * 0.25f + 0.14f
@@ -429,23 +434,39 @@ class MainActivity : Activity() {
             if (engine.isRecording) {
                 recBtnRef?.text = "STOP • ${formatRecTime(engine.getRecordedSeconds())}"
             }
-            // Drive real-time animated RTA spectrum inside the MEDIA tab Parametric EQ
+            // Poll actual HTML5 <video>/<audio> playback state inside YouTube WebView every 300ms
+            val nowMsPoll = System.currentTimeMillis()
+            if (::ytWebView.isInitialized && ytWebView.isShown && nowMsPoll - lastYtPollMs >= 300L) {
+                lastYtPollMs = nowMsPoll
+                try {
+                    ytWebView.evaluateJavascript(
+                        "(function(){var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused&&!ms[i].ended&&ms[i].readyState>2)return '1';}return '0';})();"
+                    ) { res ->
+                        ytVideoPlaying = (res == "\"1\"" || res == "1")
+                    }
+                } catch (_: Throwable) {}
+            }
+
+            // Drive real-time animated RTA spectrum inside MEDIA tab Parametric EQ ONLY while actually playing
             musicEqView?.let { mEq ->
                 if (mEq.isShown) {
+                    val isActuallyPlaying = (ytVideoPlaying || localMusicPlaying) && ytActive && ch1Audible
                     val srcLevels = engine.rtaLevels
                     val n = srcLevels.size
-                    if (smoothMusicLevel > 0.01f) {
-                        val tNow = System.currentTimeMillis() / 135.0
+                    if (isActuallyPlaying && smoothMusicLevel > 0.015f) {
+                        val tNow = nowMsPoll / 135.0
                         val reactive = FloatArray(n) { i ->
-                            val rtaReal = srcLevels[i]
+                            val rtaReal = if (engine.isRunning) srcLevels[i] else 0f
                             val tilt = (1.0 - (i.toDouble() / n.coerceAtLeast(1)) * 0.42).toFloat()
                             val wave = (0.58 + 0.42 * kotlin.math.sin(tNow + i * 0.58) * kotlin.math.cos(tNow * 0.45 - i * 0.31)).toFloat()
                             val fromMusic = (smoothMusicLevel * tilt * wave * 1.15f).coerceIn(0f, 1f)
                             maxOf(rtaReal, fromMusic)
                         }
                         mEq.setRtaLevels(reactive)
-                    } else {
+                    } else if (engine.isRunning && !isActuallyPlaying) {
                         mEq.setRtaLevels(srcLevels)
+                    } else {
+                        mEq.setRtaLevels(FloatArray(n))
                     }
                 }
             }
@@ -548,6 +569,7 @@ class MainActivity : Activity() {
         try { MixerService.stop(this) } catch (_: Exception) {}
         try { ytWebView.destroy() } catch (_: Exception) {}
         releaseMusicVisualizer()
+        try { startupVoPlayer?.release() } catch (_: Throwable) {}; startupVoPlayer = null
         try { localMusicPlayer?.stop() } catch (_: Throwable) {}; localMusicPlayer = null
         try { musicEqFx?.release() } catch (_: Throwable) {}; musicEqFx = null; musicEqReady = false
         try { musicBassFx?.release() } catch (_: Throwable) {}; musicBassFx = null
@@ -665,6 +687,24 @@ class MainActivity : Activity() {
             background = cardBg(slotBg, emeraldColor, 7, 1)
             setOnClickListener { saveMixerState(showToast = true) }
         }
+        val lockTop = Button(this).apply {
+            textSize = 9f
+            typeface = Typeface.DEFAULT_BOLD
+            isAllCaps = false
+            includeFontPadding = false; minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            setOnClickListener {
+                faderLocked = !faderLocked
+                applyFaderLockState()
+                saveMixerState(false)
+                Toast.makeText(this@MainActivity, if (faderLocked) "Fader terkunci" else "Fader dibuka", Toast.LENGTH_SHORT).show()
+            }
+        }
+        topFaderLockBtn = lockTop
+        updateFaderLockUi()
+        topbar.addView(lockTop, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+            rightMargin = dp(5)
+        })
         topbar.addView(saveTopBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
             rightMargin = dp(5)
         })
@@ -922,7 +962,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.0", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.1", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -3099,6 +3139,10 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildYoutubeTab(): View {
         // Use full-height vertical LinearLayout so YouTube fills all remaining screen space
+        val ytScroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -3110,7 +3154,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(if (isLandscape()) 250 else 380)
+                dp(if (isLandscape()) 310 else 540)
             ).apply {
                 bottomMargin = dp(8)
             }
@@ -3155,7 +3199,17 @@ class MainActivity : Activity() {
                 inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                 headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                 eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                text = if (ytExpanded) "NORMAL" else "LUAS"
+                val lp = card.layoutParams
+                if (ytExpanded) {
+                    val fullH = (ytScroll.height - dp(12)).coerceAtLeast(dp(560))
+                    lp.height = fullH
+                    ytScroll.post { ytScroll.scrollTo(0, 0) }
+                } else {
+                    lp.height = dp(if (isLandscape()) 310 else 540)
+                }
+                card.layoutParams = lp
+                card.requestLayout()
+                text = if (ytExpanded) "NORMAL" else "EXPAND"
                 background = cardBg(if (ytExpanded) Color.parseColor("#1e3b56") else slotBg, accentColor, 7, 1)
             }
         }
@@ -3266,11 +3320,13 @@ class MainActivity : Activity() {
         val playPauseBtn = makePillBtn("PLAY", false, emeraldColor) {
             val p = ensureLocalMusicPlayer()
             val playing = p.togglePause()
+            localMusicPlaying = playing
             localPlayBtn?.text = if (playing) "PAUSE" else "PLAY"
         }
         localPlayBtn = playPauseBtn
         val stopLocalBtn = makePillBtn("STOP", false, redColor) {
             localMusicPlayer?.stop()
+            localMusicPlaying = false
             localPlayBtn?.text = "PLAY"
             localMusicTitleTv?.text = "Musik lokal dihentikan"
         }
@@ -3304,11 +3360,8 @@ class MainActivity : Activity() {
             }
         }
 
-        return ScrollView(this).apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        }
+        ytScroll.addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        return ytScroll
     }
 
     private fun buildMusicEqRow() {
@@ -3316,8 +3369,18 @@ class MainActivity : Activity() {
         musicEqView?.setParams(ch1.hpfEnabled, ch1.hpfFreq, ch1.getEqGains(), ch1.getEqFreqs(), ch1.getEqQs())
     }
 
+    private fun updateFaderLockUi() {
+        topFaderLockBtn?.apply {
+            text = if (faderLocked) "LOCKED" else "LOCK"
+            setTextColor(if (faderLocked) amberColor else mutedText)
+            background = cardBg(if (faderLocked) Color.parseColor("#332919") else slotBg, if (faderLocked) amberColor else borderColor, 7, 1)
+        }
+        btnFaderLockRef?.let { styleSettingToggle(it, "FADER LOCK", faderLocked, amberColor) }
+    }
+
     private fun applyFaderLockState() {
         faderViews.forEach { it.isLocked = faderLocked }
+        updateFaderLockUi()
     }
 
     private fun notifyFaderLocked() {
@@ -3694,22 +3757,38 @@ class MainActivity : Activity() {
 
     private fun playFuturisticStartupSound() {
         if (!startupSfxEnabled) return
-        // Plays full studio-mixed intro (futuristic sweep + "GLADMIX! Mix your voice! Mix your live!" + shimmer tail)
+        // Strong class reference prevents GC from cutting off "Mix your voice! Mix your live!" mid-playback
         uiHandler.postDelayed({
             if (!startupSfxEnabled || isFinishing || isDestroyed) return@postDelayed
             try {
-                val vo = MediaPlayer.create(this, R.raw.startup_vo) ?: return@postDelayed
-                vo.setVolume(1.0f, 1.0f)
-                vo.setOnCompletionListener { mp ->
-                    try { mp.release() } catch (_: Throwable) {}
+                try { startupVoPlayer?.release() } catch (_: Throwable) {}
+                startupVoPlayer = null
+                val mp = MediaPlayer()
+                mp.setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_MEDIA)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build()
+                )
+                val afd = resources.openRawResourceFd(R.raw.startup_vo) ?: return@postDelayed
+                mp.setDataSource(afd.fileDescriptor, afd.startOffset, afd.length)
+                afd.close()
+                mp.setVolume(1.0f, 1.0f)
+                mp.isLooping = false
+                mp.setOnCompletionListener { player ->
+                    try { player.release() } catch (_: Throwable) {}
+                    if (startupVoPlayer === player) startupVoPlayer = null
                 }
-                vo.setOnErrorListener { mp, _, _ ->
-                    try { mp.release() } catch (_: Throwable) {}
+                mp.setOnErrorListener { player, _, _ ->
+                    try { player.release() } catch (_: Throwable) {}
+                    if (startupVoPlayer === player) startupVoPlayer = null
                     true
                 }
-                vo.start()
+                mp.prepare()
+                startupVoPlayer = mp
+                mp.start()
             } catch (_: Throwable) {}
-        }, 120L)
+        }, 220L)
     }
 
     private fun saveMixerState(showToast: Boolean) {
