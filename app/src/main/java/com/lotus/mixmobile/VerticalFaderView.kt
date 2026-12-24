@@ -26,6 +26,7 @@ class VerticalFaderView(
     var accentColor: Int = Color.rgb(93, 180, 232),
     var valueFormatter: ((Float) -> String)? = null,
     var onValueChanged: ((Float, Boolean) -> Unit)? = null
+    var onLockedTap: (() -> Unit)? = null
 ) : View(context) {
 
     var value: Float = defaultValue
@@ -199,7 +200,22 @@ class VerticalFaderView(
         }
     }
 
+    var isLocked: Boolean = false
+        set(v) {
+            if (field != v) {
+                field = v
+                isDragging = false
+                invalidate()
+            }
+        }
+
     override fun onTouchEvent(event: MotionEvent): Boolean {
+        if (isLocked) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN) {
+                onLockedTap?.invoke()
+            }
+            return true
+        }
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 val now = System.currentTimeMillis()
