@@ -143,6 +143,11 @@ class MainActivity : Activity() {
     @Volatile private var rawMusicPeak = 0f
     private var smoothMusicLevel = 0f
     private var musicVizActive = false
+    @Volatile private var lastVizWaveMs: Long = 0L
+    @Volatile private var lastVizFftMs: Long = 0L
+    private val playbackRta = PlaybackRtaAnalyzer()
+    private var realRtaBtn: TextView? = null
+    private var realRtaStatusTv: TextView? = null
     private var musicEqFx: Equalizer? = null
     private var musicEqReady = false
     private var musicBassFx: BassBoost? = null
@@ -196,7 +201,7 @@ class MainActivity : Activity() {
                 viz.captureSize = range[0].coerceAtLeast(128)
             }
             try {
-                viz.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+                viz.scalingMode = Visualizer.SCALING_MODE_AS_PLAYED
             } catch (_: Throwable) {}
             viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
@@ -210,8 +215,11 @@ class MainActivity : Activity() {
                         sumSq += (s * s)
                     }
                     val rms = kotlin.math.sqrt(sumSq / waveform.size).toFloat()
-                    rawMusicPeak = (rms * 1.9f + peak * 0.45f).coerceIn(0f, 1.0f)
-                    if (rawMusicPeak > 0.01f) musicVizActive = true
+                    rawMusicPeak = (rms * 1.35f + peak * 0.25f).coerceIn(0f, 1.0f)
+                    if (rawMusicPeak > 0.01f) {
+                        musicVizActive = true
+                        lastVizWaveMs = System.currentTimeMillis()
+                    }
 
                     // Real Goertzel 7-band frequency analysis fallback if OEM ROM zeroes onFftDataCapture
                     if (!musicFftActive && waveform.size >= 64 && rms > 0.008f) {
@@ -275,7 +283,10 @@ class MainActivity : Activity() {
                             realFftBands[j] * 0.68f + dbNorm * 0.32f
                         }
                     }
-                    if (anyEnergy) musicFftActive = true
+                    if (anyEnergy) {
+                        musicFftActive = true
+                        lastVizFftMs = System.currentTimeMillis()
+                    }
                 }
             }, Visualizer.getMaxCaptureRate() / 2, true, true)
             viz.enabled = true
@@ -295,6 +306,8 @@ class MainActivity : Activity() {
         musicVizActive = false
         rawMusicPeak = 0f
         musicFftActive = false
+        lastVizWaveMs = 0L
+        lastVizFftMs = 0L
         realFftBands.fill(0f)
     }
 
@@ -426,6 +439,15 @@ class MainActivity : Activity() {
             }
             return
         }
+        if (requestCode == 304) {
+            if (resultCode == RESULT_OK && data != null) {
+                startRealRtaCapture(resultCode, data)
+            } else {
+                updateRealRtaUi(false, "Izin ditolak — memakai mode reaktif")
+                Toast.makeText(this, "Izin AudioPlaybackCapture dibatalkan", Toast.LENGTH_SHORT).show()
+            }
+            return
+        }
         if (requestCode == 202 && resultCode == Activity.RESULT_OK) {
             val uri = data?.data ?: return
             try {
@@ -442,15 +464,40 @@ class MainActivity : Activity() {
             val musicPlaying = am.isMusicActive
             val ytActive = engine.getEffectiveYoutubeVolumePercent() > 0 && !engine.channels[1].muted
 
-            // Real RMS energy from Android Visualizer(0) when available, smooth fallback only if ROM blocks Visualizer while music plays
+            val nowMsViz = System.currentTimeMillis()
+            if (musicVizActive && nowMsViz - lastVizWaveMs > 800L) {
+                musicVizActive = false
+                rawMusicPeak *= 0.5f
+            }
+            if (musicFftActive && nowMsViz - lastVizFftMs > 800L) {
+                musicFftActive = false
+            }
+
+            val rtaCaptureFresh = playbackRta.isRunning && (nowMsViz - playbackRta.lastFrameMs < 800L)
+            if (playbackRta.isRunning) {
+                val statusMsg = if (rtaCaptureFresh && playbackRta.hasAudioSignal) {
+                    "REAL RTA: AKTIF • FFT 1024-bin Asli (YouTube)"
+                } else {
+                    "REAL RTA: Menunggu audio YouTube (atau DRM)..."
+                }
+                if (realRtaStatusTv?.text != statusMsg) realRtaStatusTv?.text = statusMsg
+            }
+
+            // Priority 1: Real AudioPlaybackCapture PCM RMS (bypasses Visualizer(0) ROM block)
+            // Priority 2: Android Visualizer(0) when available
+            // Priority 3: Smooth dynamic multi-beat fallback while YouTube plays
             val targetMusicRaw = when {
                 !ytActive -> 0f
+                rtaCaptureFresh && playbackRta.hasAudioSignal -> playbackRta.rmsLevel
                 musicVizActive && rawMusicPeak > 0.015f -> rawMusicPeak
                 (ytVideoPlaying || localMusicPlaying) && musicPlaying -> {
-                    fallbackPhase += 0.36f
-                    val beat = (kotlin.math.sin(fallbackPhase) * 0.5f + 0.5f) * 0.42f +
-                        (kotlin.math.sin(fallbackPhase * 2.3f) * 0.5f + 0.5f) * 0.25f + 0.14f
-                    beat.coerceIn(0f, 0.85f)
+                    fallbackPhase += 0.28f
+                    val p1 = kotlin.math.sin(fallbackPhase.toDouble()).toFloat() * 0.5f + 0.5f
+                    val p2 = kotlin.math.sin((fallbackPhase * 1.93f + 0.7f).toDouble()).toFloat() * 0.5f + 0.5f
+                    val p3 = kotlin.math.cos((fallbackPhase * 0.61f + 1.9f).toDouble()).toFloat() * 0.5f + 0.5f
+                    // Wide linear swing (~0.04..0.72 = -28 dB..-3 dB) so the -54..0 dB LED bar visibly bounces
+                    val beat = 0.04f + (p1 * p1 * 0.44f) + (p2 * 0.20f) + (p3 * 0.10f)
+                    beat.coerceIn(0f, 0.78f)
                 }
                 else -> 0f
             }
@@ -511,11 +558,12 @@ class MainActivity : Activity() {
             }
             // Poll actual HTML5 <video>/<audio> playback state inside YouTube WebView every 300ms
             val nowMsPoll = System.currentTimeMillis()
-            if (::ytWebView.isInitialized && ytWebView.isShown && nowMsPoll - lastYtPollMs >= 300L) {
+            val pollInterval = if (::ytWebView.isInitialized && ytWebView.isShown) 300L else 500L
+            if (::ytWebView.isInitialized && nowMsPoll - lastYtPollMs >= pollInterval) {
                 lastYtPollMs = nowMsPoll
                 try {
                     ytWebView.evaluateJavascript(
-                        "(function(){if(!document.getElementById('gm_fit')){var s=document.createElement('style');s.id='gm_fit';s.innerHTML='#player-container-id,.player-container,.html5-video-player{width:100%!important;max-width:100%!important;left:0!important;right:0!important;margin:0!important;}video,.html5-main-video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:cover!important;}';document.head&&document.head.appendChild(s);}var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused&&!ms[i].ended&&ms[i].readyState>2)return '1';}return '0';})();"
+                        "(function(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){var v=vs[i];v.style.setProperty('width','100%','important');v.style.setProperty('height','100%','important');v.style.setProperty('left','0px','important');v.style.setProperty('top','0px','important');v.style.setProperty('transform','none','important');v.style.setProperty('object-fit','cover','important');var p=v.parentElement;for(var d=0;d<4&&p;d++){p.style.setProperty('width','100%','important');p.style.setProperty('max-width','100%','important');p.style.setProperty('left','0px','important');p.style.setProperty('right','0px','important');p.style.setProperty('margin-left','0px','important');p.style.setProperty('margin-right','0px','important');p=p.parentElement;}}var ms=document.querySelectorAll('video,audio');for(var j=0;j<ms.length;j++){if(!ms[j].paused&&!ms[j].ended&&ms[j].readyState>2)return '1';}return '0';})();"
                     ) { res ->
                         ytVideoPlaying = (res == "\"1\"" || res == "1")
                     }
@@ -528,13 +576,41 @@ class MainActivity : Activity() {
                     val isActuallyPlaying = (ytVideoPlaying || localMusicPlaying) && ytActive && ch1Audible
                     val srcLevels = engine.rtaLevels
                     val n = srcLevels.size
-                    if (isActuallyPlaying && (musicFftActive || musicVizActive)) {
+                    if (rtaCaptureFresh && playbackRta.hasAudioSignal && ytActive && ch1Audible) {
+                        val combined = FloatArray(n) { i ->
+                            val capBin = if (i < playbackRta.bandLevels.size) playbackRta.bandLevels[i] else 0f
+                            val engBin = if (engine.isRunning) srcLevels[i] else 0f
+                            maxOf(capBin, engBin)
+                        }
+                        mEq.setRtaLevels(combined)
+                    } else if (isActuallyPlaying && (musicFftActive || musicVizActive)) {
                         val combined = FloatArray(n) { i ->
                             val realBin = if (i < realFftBands.size) realFftBands[i] else 0f
                             val engBin = if (engine.isRunning) srcLevels[i] else 0f
                             maxOf(realBin, engBin)
                         }
                         mEq.setRtaLevels(combined)
+                    } else if (isActuallyPlaying && ytActive) {
+                        // Android ROM blocked Visualizer(0) from reading WebView audio:
+                        // drive smooth independent multi-band reactive bars proportional to music volume
+                        val volScale = (engine.getEffectiveYoutubeVolumePercent() / 100f * engine.channels[1].gain).coerceIn(0.15f, 1.0f)
+                        val tSec = nowMsPoll / 1000.0
+                        val freqs = doubleArrayOf(2.1, 3.4, 2.7, 4.3, 3.9, 5.1, 6.2)
+                        val phases = doubleArrayOf(0.0, 1.3, 2.6, 0.8, 3.9, 1.9, 4.7)
+                        val baseW = floatArrayOf(0.58f, 0.66f, 0.48f, 0.72f, 0.54f, 0.44f, 0.36f)
+                        val reactive = FloatArray(n) { i ->
+                            val f = if (i < freqs.size) freqs[i] else 3.0
+                            val p = if (i < phases.size) phases[i] else 0.0
+                            val b = if (i < baseW.size) baseW[i] else 0.5f
+                            val m1 = 0.5 + 0.5 * kotlin.math.sin(tSec * f * Math.PI + p)
+                            val m2 = 0.5 + 0.5 * kotlin.math.cos(tSec * (f * 0.63) * Math.PI - p * 0.7)
+                            val lvl = (volScale * b * (0.35 + 0.65 * (0.62 * m1 + 0.38 * m2))).toFloat().coerceIn(0.04f, 0.92f)
+                            val engBin = if (engine.isRunning) srcLevels[i] else 0f
+                            val smoothed = realFftBands[i] * 0.45f + lvl * 0.55f
+                            realFftBands[i] = smoothed
+                            maxOf(smoothed, engBin)
+                        }
+                        mEq.setRtaLevels(reactive)
                     } else if (engine.isRunning && !isActuallyPlaying) {
                         mEq.setRtaLevels(srcLevels)
                     } else {
@@ -641,6 +717,7 @@ class MainActivity : Activity() {
         engine.stop()
         try { MixerService.stop(this) } catch (_: Exception) {}
         try { ytWebView.destroy() } catch (_: Exception) {}
+        playbackRta.stop()
         releaseMusicVisualizer()
         try { startupVoPlayer?.release() } catch (_: Throwable) {}; startupVoPlayer = null
         try { localMusicPlayer?.stop() } catch (_: Throwable) {}; localMusicPlayer = null
@@ -1035,7 +1112,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.5", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.6", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -1288,6 +1365,8 @@ class MainActivity : Activity() {
             setTextColor(textColor)
             setLineSpacing(dp(2).toFloat(), 1.18f)
         })
+        var easterTapCount = 0
+        var easterLastTapMs = 0L
         aboutCard.addView(TextView(this).apply {
             text = "BY GLADYS"
             textSize = 9.5f
@@ -1296,6 +1375,21 @@ class MainActivity : Activity() {
             setTextColor(Color.parseColor("#8ab8d9"))
             gravity = Gravity.END
             setPadding(0, dp(10), 0, 0)
+                    setOnClickListener {
+                val now = System.currentTimeMillis()
+                if (now - easterLastTapMs > 2200L) easterTapCount = 0
+                easterLastTapMs = now
+                easterTapCount++
+                if (easterTapCount >= 7) {
+                    easterTapCount = 0
+                    if (hapticEnabled) performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS)
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("GLADMIX • CREATOR")
+                        .setMessage("Built by Casp_\n\nMix your voice, mix your live.\nStudio console crafted for creators.")
+                        .setPositiveButton("Mantap", null)
+                        .show()
+                }
+            }
         })
         pCol.addView(aboutCard)
         pScroll.addView(pCol)
@@ -3211,12 +3305,19 @@ class MainActivity : Activity() {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildYoutubeTab(): View {
-        // Use full-height vertical LinearLayout so YouTube fills all remaining screen space
-        // Fixed non-scrolling root container so YouTube WebView handles search & keyboard Enter smoothly
+        // Scrollable MEDIA layout: YouTube opens expanded right away; scroll down manually for Parametric EQ & REAL RTA
+        val scroll = ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+        }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(8), dp(6), dp(8), dp(6))
+            setPadding(dp(8), dp(6), dp(8), dp(10))
         }
+        scroll.addView(col, FrameLayout.LayoutParams(
+            FrameLayout.LayoutParams.MATCH_PARENT,
+            FrameLayout.LayoutParams.WRAP_CONTENT
+        ))
 
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3224,8 +3325,7 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                0,
-                1f
+                LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply {
                 bottomMargin = dp(6)
             }
@@ -3234,29 +3334,28 @@ class MainActivity : Activity() {
         val eqCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(surfaceColor, borderColor, 10, 1)
-            setPadding(dp(8), dp(5), dp(8), dp(5))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+            setPadding(dp(8), dp(6), dp(8), dp(6))
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(4)
+                bottomMargin = dp(8)
+            }
         }
-        // Sleek pull-up/toggle bar visible only when YouTube is in EXPAND mode
-        // lets user peek & tweak Parametric EQ without ScrollView fighting YouTube search/scroll
-        var expandedEqShown = false
+        // Subtle scroll hint bar between expanded YouTube and Parametric EQ below
         val eqPeekBar = TextView(this).apply {
-            text = "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
-            textSize = 9.5f
+            text = "⌄  SCROLL KE BAWAH • PARAMETRIC EQ & REAL RTA  ⌄"
+            textSize = 8.8f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(emeraldColor)
             gravity = Gravity.CENTER
             background = cardBg(surfaceColor, borderColor, 8, 1)
-            setPadding(dp(10), dp(7), dp(10), dp(7))
-            visibility = View.GONE
+            setPadding(dp(10), dp(6), dp(10), dp(6))
+            visibility = View.VISIBLE
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
-            ).apply { topMargin = dp(2) }
+            )
             setOnClickListener {
-                expandedEqShown = !expandedEqShown
-                eqCard.visibility = if (expandedEqShown) View.VISIBLE else View.GONE
-                text = if (expandedEqShown) "▼  SEMBUNYIKAN PARAMETRIC EQ" else "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
+                scroll.post { scroll.smoothScrollTo(0, eqCard.top) }
             }
         }
 
@@ -3302,27 +3401,17 @@ class MainActivity : Activity() {
         val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6)) }
         ctrlRow.addView(makePillBtn("RELOAD", false) { ytWebView.reload() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
 
-        var ytExpanded = false
         val expandBtn = Button(this).apply {
-            text = "EXPAND"
+            text = "EQ ▾"
             textSize = 9.5f
             typeface = Typeface.DEFAULT_BOLD
-            setTextColor(accentColor)
-            background = cardBg(slotBg, accentColor, 7, 1)
-            setPadding(dp(8), dp(2), dp(8), dp(2))
+            setTextColor(emeraldColor)
+            background = cardBg(slotBg, emeraldColor, 7, 1)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
             minHeight = dp(30)
             minimumWidth = 0
             setOnClickListener {
-                ytExpanded = !ytExpanded
-                expandedEqShown = false
-                inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                eqPeekBar.visibility = if (ytExpanded) View.VISIBLE else View.GONE
-                eqPeekBar.text = "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
-                card.requestLayout()
-                text = if (ytExpanded) "NORMAL" else "EXPAND"
-                background = cardBg(if (ytExpanded) Color.parseColor("#1e3b56") else slotBg, accentColor, 7, 1)
+                scroll.post { scroll.smoothScrollTo(0, eqCard.top) }
             }
         }
         ctrlRow.addView(expandBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
@@ -3359,7 +3448,9 @@ class MainActivity : Activity() {
             }
             loadUrl("https://m.youtube.com/results?search_query=karaoke+minus+one")
         }
-        card.addView(ytWebView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
+        val isLandYt = resources.configuration.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+        val ytExpandedH = dp(if (isLandYt) 300 else 540)
+        card.addView(ytWebView, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, ytExpandedH))
         col.addView(card)
 
         val mEqHdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
@@ -3422,41 +3513,33 @@ class MainActivity : Activity() {
         })
         musicEqRow = LinearLayout(this).apply { visibility = View.GONE }
 
-        val localTitle = TextView(this).apply {
-            text = "Musik lokal (Native C++ EQ): Belum ada lagu"
+        val rtaRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(dp(2), dp(6), dp(2), dp(2))
+        }
+        val rtaStatus = TextView(this).apply {
+            text = if (playbackRta.isRunning) "REAL RTA: AKTIF • FFT 1024-bin Asli (YouTube)" else "REAL RTA: OFF (Ketuk untuk FFT asli YouTube)"
             textSize = 8.5f
-            setTextColor(mutedText)
+            setTextColor(if (playbackRta.isRunning) emeraldColor else mutedText)
             maxLines = 1
             ellipsize = android.text.TextUtils.TruncateAt.END
-            setPadding(dp(2), dp(4), dp(2), dp(2))
         }
-        localMusicTitleTv = localTitle
-        eqCard.addView(localTitle)
-
-        val localRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val pickBtn = makePillBtn("PILIH MP3/WAV", false, cyanColor) { openLocalAudioPicker() }
-        val playPauseBtn = makePillBtn("PLAY", false, emeraldColor) {
-            val p = ensureLocalMusicPlayer()
-            val playing = p.togglePause()
-            localMusicPlaying = playing
-            localPlayBtn?.text = if (playing) "PAUSE" else "PLAY"
-        }
-        localPlayBtn = playPauseBtn
-        val stopLocalBtn = makePillBtn("STOP", false, redColor) {
-            localMusicPlayer?.stop()
-            localMusicPlaying = false
-            localPlayBtn?.text = "PLAY"
-            localMusicTitleTv?.text = "Musik lokal dihentikan"
-        }
-        pickBtn.textSize = 8f; playPauseBtn.textSize = 8f; stopLocalBtn.textSize = 8f
-        localRow.addView(pickBtn, LinearLayout.LayoutParams(0, dp(27), 1.4f).apply { rightMargin = dp(4) })
-        localRow.addView(playPauseBtn, LinearLayout.LayoutParams(0, dp(27), 1f).apply { rightMargin = dp(4) })
-        localRow.addView(stopLocalBtn, LinearLayout.LayoutParams(0, dp(27), 1f))
-        eqCard.addView(localRow)
+        realRtaStatusTv = rtaStatus
+        val rtaToggleBtn = makePillBtn(
+            if (playbackRta.isRunning) "STOP RTA" else "REAL RTA",
+            playbackRta.isRunning,
+            if (playbackRta.isRunning) redColor else cyanColor
+        ) { toggleRealRtaCapture() }
+        rtaToggleBtn.textSize = 8.2f
+        realRtaBtn = rtaToggleBtn
+        rtaRow.addView(rtaStatus, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(8) })
+        rtaRow.addView(rtaToggleBtn, LinearLayout.LayoutParams(dp(92), dp(27)))
+        eqCard.addView(rtaRow)
         col.addView(eqPeekBar)
         col.addView(eqCard)
 
-        // Keep topbar pinned and YouTube WebView roomy when soft keyboard opens
+        // Keep topbar clean when soft keyboard opens while preserving manual scroll below
         var lastKbOpen = false
         col.viewTreeObserver.addOnGlobalLayoutListener {
             if (!col.isShown) return@addOnGlobalLayoutListener
@@ -3467,20 +3550,14 @@ class MainActivity : Activity() {
             val kbOpen = (screenH - rect.bottom) > (screenH * 0.16f)
             if (kbOpen != lastKbOpen) {
                 lastKbOpen = kbOpen
-                if (kbOpen) {
-                    eqCard.visibility = View.GONE
-                    eqPeekBar.visibility = View.GONE
-                    if (!ytInput.hasFocus()) inputRow.visibility = View.GONE
-                } else {
-                    eqCard.visibility = if (ytExpanded && !expandedEqShown) View.GONE else View.VISIBLE
-                    eqPeekBar.visibility = if (ytExpanded) View.VISIBLE else View.GONE
-                    headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                    inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                }
+                eqCard.visibility = View.VISIBLE
+                eqPeekBar.visibility = View.VISIBLE
+                headerTv.visibility = View.VISIBLE
+                inputRow.visibility = View.VISIBLE
             }
         }
 
-        return col
+        return scroll
     }
 
     private fun buildMusicEqRow() {
@@ -4234,6 +4311,80 @@ class MainActivity : Activity() {
             mediaProjection = null
             startWavVocalOnlyFallback("Capture YouTube diblokir sistem — merekam vokal + efek")
         }
+    }
+
+    private fun updateRealRtaUi(active: Boolean, statusText: String) {
+        realRtaStatusTv?.text = statusText
+        realRtaStatusTv?.setTextColor(if (active) emeraldColor else mutedText)
+        realRtaBtn?.let { btn ->
+            btn.text = if (active) "STOP RTA" else "REAL RTA"
+            val col = if (active) redColor else cyanColor
+            btn.setTextColor(col)
+            btn.background = cardBg(if (active) 0xFF2B1B20.toInt() else slotBg, col, 14, 1)
+        }
+    }
+
+    private fun toggleRealRtaCapture() {
+        if (playbackRta.isRunning) {
+            playbackRta.stop()
+            updateRealRtaUi(false, "REAL RTA: OFF (Ketuk untuk FFT asli YouTube)")
+            Toast.makeText(this, "REAL RTA dihentikan", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.Q) {
+            Toast.makeText(this, "REAL RTA membutuhkan Android 10+", Toast.LENGTH_SHORT).show()
+            return
+        }
+        if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101)
+            Toast.makeText(this, "Izinkan mikrofon/audio dulu lalu ketuk REAL RTA lagi", Toast.LENGTH_SHORT).show()
+            return
+        }
+        try {
+            val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+            startActivityForResult(mpm.createScreenCaptureIntent(), 304)
+        } catch (_: Throwable) {
+            updateRealRtaUi(false, "REAL RTA tidak didukung di perangkat ini")
+            Toast.makeText(this, "Perangkat tidak mendukung AudioPlaybackCapture", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun startRealRtaCapture(resultCode: Int, data: Intent) {
+        MixerService.startCapture(this)
+        updateRealRtaUi(false, "REAL RTA: Mengaktifkan capture audio...")
+        // Delay slightly so ForegroundService with mediaProjection type is active (required on Android 14+)
+        uiHandler.postDelayed({
+            try {
+                val mpm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as android.media.projection.MediaProjectionManager
+                val mp = mpm.getMediaProjection(resultCode, data)
+                if (mp == null) {
+                    updateRealRtaUi(false, "REAL RTA gagal dimulai")
+                    return@postDelayed
+                }
+                mp.registerCallback(object : android.media.projection.MediaProjection.Callback() {
+                    override fun onStop() {
+                        uiHandler.post {
+                            if (playbackRta.isRunning) {
+                                playbackRta.stop()
+                                updateRealRtaUi(false, "REAL RTA: Dihentikan sistem")
+                            }
+                        }
+                    }
+                }, uiHandler)
+                val sr = if (engine.sampleRate in 16000..96000) engine.sampleRate else 48000
+                if (playbackRta.start(mp, sr)) {
+                    updateRealRtaUi(true, "REAL RTA: AKTIF • FFT 1024-bin Asli (YouTube)")
+                    Toast.makeText(this, "REAL RTA aktif! Spektrum & meter memakai FFT asli.", Toast.LENGTH_SHORT).show()
+                } else {
+                    try { mp.stop() } catch (_: Throwable) {}
+                    updateRealRtaUi(false, "REAL RTA diblokir sistem / DRM")
+                    Toast.makeText(this, "AudioPlaybackCapture gagal dibuka di perangkat ini", Toast.LENGTH_SHORT).show()
+                }
+            } catch (_: Throwable) {
+                updateRealRtaUi(false, "REAL RTA diblokir sistem (Android 14+)")
+                Toast.makeText(this, "Gagal mengaktifkan AudioPlaybackCapture", Toast.LENGTH_SHORT).show()
+            }
+        }, 220L)
     }
 
     private fun toggleWavRecording() {
