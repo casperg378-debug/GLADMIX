@@ -104,6 +104,10 @@ class MainActivity : Activity() {
     private var keepScreenOnEnabled: Boolean = true
     private var hapticEnabled: Boolean = true
     private var startupSfxEnabled: Boolean = true
+    private var faderLocked: Boolean = false
+    private val faderViews = mutableListOf<VerticalFaderView>()
+    private var lastLockToastMs = 0L
+    private var btnFaderLockRef: Button? = null
     private var sfxVolume: Float = 0.90f
     private lateinit var presetListContainer: LinearLayout
     private lateinit var deviceSummary: TextView
@@ -424,6 +428,26 @@ class MainActivity : Activity() {
             }
             if (engine.isRecording) {
                 recBtnRef?.text = "STOP • ${formatRecTime(engine.getRecordedSeconds())}"
+            }
+            // Drive real-time animated RTA spectrum inside the MEDIA tab Parametric EQ
+            musicEqView?.let { mEq ->
+                if (mEq.isShown) {
+                    val srcLevels = engine.rtaLevels
+                    val n = srcLevels.size
+                    if (smoothMusicLevel > 0.01f) {
+                        val tNow = System.currentTimeMillis() / 135.0
+                        val reactive = FloatArray(n) { i ->
+                            val rtaReal = srcLevels[i]
+                            val tilt = (1.0 - (i.toDouble() / n.coerceAtLeast(1)) * 0.42).toFloat()
+                            val wave = (0.58 + 0.42 * kotlin.math.sin(tNow + i * 0.58) * kotlin.math.cos(tNow * 0.45 - i * 0.31)).toFloat()
+                            val fromMusic = (smoothMusicLevel * tilt * wave * 1.15f).coerceIn(0f, 1f)
+                            maxOf(rtaReal, fromMusic)
+                        }
+                        mEq.setRtaLevels(reactive)
+                    } else {
+                        mEq.setRtaLevels(srcLevels)
+                    }
+                }
             }
             uiHandler.postDelayed(this, 33L)
         }
@@ -860,8 +884,26 @@ class MainActivity : Activity() {
                 styleSettingToggle(this, "WET ONLY MON", engine.directMonitorWetOnly, cyanColor)
             }
         }
+        val lockFaderBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener {
+                faderLocked = !faderLocked
+                applyFaderLockState()
+                saveMixerState(false)
+                styleSettingToggle(this, "FADER LOCK", faderLocked, amberColor)
+                Toast.makeText(this@MainActivity, if (faderLocked) "Fader terkunci (aman dari sentuhan)" else "Fader dibuka", Toast.LENGTH_SHORT).show()
+            }
+        }
+        btnFaderLockRef = lockFaderBtn
         styleSettingToggle(directMonBtn, "WET ONLY MON", engine.directMonitorWetOnly, cyanColor)
-        uiCtrlCard.addView(directMonBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
+        styleSettingToggle(lockFaderBtn, "FADER LOCK", faderLocked, amberColor)
+        val extraToggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { topMargin = dp(6) }
+        }
+        extraToggleRow.addView(directMonBtn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(5) })
+        extraToggleRow.addView(lockFaderBtn, LinearLayout.LayoutParams(0, dp(36), 1f))
+        uiCtrlCard.addView(extraToggleRow)
         uiCtrlCard.addView(TextView(this).apply {
             text = "Nyalakan saat pakai Direct Monitor Maono PS22 / USB audio agar vokal kering 0 ms & tidak dobel (GLADMIX hanya mengirim efek Reverb, Delay, Harmony & musik)."
             textSize = 9f
@@ -880,7 +922,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.0.2", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.0", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -1050,53 +1092,27 @@ class MainActivity : Activity() {
         midiCard.addView(midiBtnRow)
         pCol.addView(midiCard)
 
-        // Card 4: PRESET CEPAT & RESET
+        // Card 4: QUICK RESET (ringkas — seluruh preset ada di SETTING & ROUTING)
         val qPresetCard = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             background = cardBg(surfaceColor, borderColor, 11, 1)
-            setPadding(dp(12), dp(12), dp(12), dp(12))
+            setPadding(dp(12), dp(10), dp(12), dp(10))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        qPresetCard.addView(makePanelTitle("PRESET CEPAT & RESET", indigoColor))
-        val qpRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        listOf(
-            "LIVE" to "Live Vocal",
-            "KARAOKE" to "Karaoke Hall",
-            "DUET" to "Duet Harmony",
-            "CHOIR" to "Choir Stage"
-        ).forEachIndexed { idx, (lbl, presetName) ->
-            qpRow.addView(makePillBtn(lbl, false, indigoColor) {
-                if (presetManager.applyPreset(presetName, engine)) {
-                    activePresetName = presetName
-                    buildFxTab()
-                    buildMixerStrips()
-                    buildPresetTab()
-                    Toast.makeText(this, "Preset: $presetName", Toast.LENGTH_SHORT).show()
-                }
-            }, LinearLayout.LayoutParams(0, dp(33), 1f).apply { if (idx < 3) rightMargin = dp(4) })
+        qPresetCard.addView(makePanelTitle("QUICK RESET", indigoColor))
+        val qResetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val flatMusicQuickBtn = makePillBtn("FLAT EQ CH 2", false, cyanColor) {
+            val ch1 = engine.channels[1]
+            ch1.setEqArrays(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f), null, null)
+            ch1.eqEnabled = false
+            activeMusicEq = "FLAT"
+            applyMusicSystemEq(ch1)
+            buildMusicEqRow()
+            Toast.makeText(this, "EQ Musik CH 2 di-reset ke FLAT", Toast.LENGTH_SHORT).show()
         }
-        qPresetCard.addView(qpRow)
-        val qpRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(5), 0, 0) }
-        listOf(
-            "DANGDUT" to "Dangdut Live",
-            "VOICE" to "Broadcast Voice",
-            "ACOUSTIC" to "Warm Acoustic",
-            "STUDIO" to "Flat Studio"
-        ).forEachIndexed { idx, (lbl, presetName) ->
-            qpRow2.addView(makePillBtn(lbl, false, cyanColor) {
-                if (presetManager.applyPreset(presetName, engine)) {
-                    activePresetName = presetName
-                    buildFxTab()
-                    buildMixerStrips()
-                    buildPresetTab()
-                    Toast.makeText(this, "Preset: $presetName", Toast.LENGTH_SHORT).show()
-                }
-            }, LinearLayout.LayoutParams(0, dp(33), 1f).apply { if (idx < 3) rightMargin = dp(4) })
-        }
-        qPresetCard.addView(qpRow2)
         val resetBtn = makePillBtn("RESET DEFAULT", false, redColor) {
             AlertDialog.Builder(this)
                 .setTitle("Reset ke Default?")
@@ -1107,20 +1123,27 @@ class MainActivity : Activity() {
                     keepScreenOnEnabled = true
                     hapticEnabled = true
                     startupSfxEnabled = true
+                    faderLocked = false
                     applyKeepScreenOn()
+                    applyFaderLockState()
                     sfxSeek.progress = 90
                     styleSettingToggle(btnKeep, "KEEP AWAKE", true, emeraldColor)
                     styleSettingToggle(btnHapt, "HAPTICS", true, amberColor)
                     styleSettingToggle(btnSfxBoot, "BOOT SFX", true, accentColor)
+                    btnFaderLockRef?.let { styleSettingToggle(it, "FADER LOCK", false, amberColor) }
                     saveMixerState(false)
                     buildFxTab()
                     buildMixerStrips()
+                    buildPresetTab()
+                    buildMusicEqRow()
                     Toast.makeText(this, "Reset ke default selesai", Toast.LENGTH_SHORT).show()
                 }
                 .setNegativeButton("Batal", null)
                 .show()
         }
-        qPresetCard.addView(resetBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(8) })
+        qResetRow.addView(flatMusicQuickBtn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(6) })
+        qResetRow.addView(resetBtn, LinearLayout.LayoutParams(0, dp(36), 1f))
+        qPresetCard.addView(qResetRow)
         pCol.addView(qPresetCard)
 
         val aboutCard = LinearLayout(this).apply {
@@ -2288,6 +2311,7 @@ class MainActivity : Activity() {
     private fun buildMixerStrips() {
         mixerContainer.removeAllViews()
         channelMeters.clear()
+        faderViews.clear()
 
         val isLandNow = isLandscape()
         val parentV = mixerContainer.parent as? View
@@ -2495,6 +2519,9 @@ class MainActivity : Activity() {
             }
             val meter = VerticalMeterView(this)
             channelMeters.add(meter)
+            fader.isLocked = faderLocked
+            fader.onLockedTap = { notifyFaderLocked() }
+            faderViews.add(fader)
             fz.addView(fader, LinearLayout.LayoutParams(dp(if (isLandNow) 48 else 52), sharedFaderH))
             fz.addView(meter, LinearLayout.LayoutParams(dp(12), sharedMeterH).apply { leftMargin = dp(6) })
             strip.addView(fz)
@@ -2693,6 +2720,8 @@ class MainActivity : Activity() {
             engine.masterGainR = v / 100f; pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
         }
         mfz.addView(mL, LinearLayout.LayoutParams(dp(11), sharedMeterH))
+        fL.isLocked = faderLocked; fL.onLockedTap = { notifyFaderLocked() }; faderViews.add(fL)
+        fR.isLocked = faderLocked; fR.onLockedTap = { notifyFaderLocked() }; faderViews.add(fR)
         mfz.addView(fL, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { leftMargin = dp(3) })
         mfz.addView(fR, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { rightMargin = dp(3) })
         mfz.addView(mR, LinearLayout.LayoutParams(dp(11), sharedMeterH))
@@ -3079,8 +3108,11 @@ class MainActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             background = cardBg(surfaceColor, borderColor, 11, 1)
             setPadding(dp(8), dp(8), dp(8), dp(8))
-            layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f).apply {
-                bottomMargin = dp(6)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                dp(if (isLandscape()) 250 else 380)
+            ).apply {
+                bottomMargin = dp(8)
             }
         }
 
@@ -3211,7 +3243,7 @@ class MainActivity : Activity() {
             applyMusicSystemEq(ch1)
         }
         musicEqView = embeddedEq
-        val eqHeightDp = if (isLandscape()) 112 else 136
+        val eqHeightDp = if (isLandscape()) 178 else 220
         eqCard.addView(embeddedEq, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(eqHeightDp)).apply {
             topMargin = dp(4)
             bottomMargin = dp(2)
@@ -3272,7 +3304,11 @@ class MainActivity : Activity() {
             }
         }
 
-        return col
+        return ScrollView(this).apply {
+            isFillViewport = true
+            isVerticalScrollBarEnabled = false
+            addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        }
     }
 
     private fun buildMusicEqRow() {
@@ -3280,21 +3316,58 @@ class MainActivity : Activity() {
         musicEqView?.setParams(ch1.hpfEnabled, ch1.hpfFreq, ch1.getEqGains(), ch1.getEqFreqs(), ch1.getEqQs())
     }
 
+    private fun applyFaderLockState() {
+        faderViews.forEach { it.isLocked = faderLocked }
+    }
+
+    private fun notifyFaderLocked() {
+        val now = System.currentTimeMillis()
+        if (now - lastLockToastMs > 1800L) {
+            lastLockToastMs = now
+            Toast.makeText(this, "Fader terkunci • buka di tab SYSTEM", Toast.LENGTH_SHORT).show()
+        }
+    }
+
     private fun buildPresetTab() {
         presetListContainer.removeAllViews()
-        presetManager.listAllPresetNames().forEach { name ->
-            val b = makePillBtn(name, name == activePresetName, accentColor) {
-                if (presetManager.applyPreset(name, engine)) {
-                    activePresetName = name
-                    buildMixerStrips()
-                    buildFxTab()
-                    buildPresetTab()
-                    Toast.makeText(this, "Preset \"$name\" aktif", Toast.LENGTH_SHORT).show()
+        val names = presetManager.listAllPresetNames()
+        var idx = 0
+        while (idx < names.size) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply { bottomMargin = dp(5) }
+            }
+            for (col in 0..1) {
+                if (idx < names.size) {
+                    val name = names[idx]
+                    val b = makePillBtn(name, name == activePresetName, accentColor) {
+                        if (presetManager.applyPreset(name, engine)) {
+                            activePresetName = name
+                            buildMixerStrips()
+                            buildFxTab()
+                            buildPresetTab()
+                            Toast.makeText(this, "Preset \"$name\" aktif", Toast.LENGTH_SHORT).show()
+                        }
+                    }.apply {
+                        maxLines = 1
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                        includeFontPadding = false
+                        minWidth = 0
+                        setPadding(dp(8), dp(2), dp(8), dp(2))
+                        setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
+                    }
+                    row.addView(b, LinearLayout.LayoutParams(0, dp(36), 1f).apply {
+                        if (col == 0) rightMargin = dp(5)
+                    })
+                    idx++
+                } else {
+                    row.addView(View(this), LinearLayout.LayoutParams(0, dp(36), 1f))
                 }
             }
-            b.gravity = Gravity.START or Gravity.CENTER_VERTICAL
-            b.setPadding(dp(14), dp(10), dp(14), dp(10))
-            presetListContainer.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(44)).apply { bottomMargin = dp(6) })
+            presetListContainer.addView(row)
         }
     }
 
@@ -3715,6 +3788,7 @@ class MainActivity : Activity() {
         prefs.putBoolean("cfg_keepScreen", keepScreenOnEnabled)
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
+        prefs.putBoolean("cfg_faderLocked", faderLocked)
         prefs.putFloat("cfg_sfxVol", sfxVolume)
         prefs.putString("lbl_vocal", vocalInputLabel)
         prefs.putString("lbl_music", musicInputLabel)
@@ -3817,6 +3891,7 @@ class MainActivity : Activity() {
         keepScreenOnEnabled = p.getBoolean("cfg_keepScreen", true)
         hapticEnabled = p.getBoolean("cfg_haptic", true)
         startupSfxEnabled = p.getBoolean("cfg_startupSfx", true)
+        faderLocked = p.getBoolean("cfg_faderLocked", false)
         sfxVolume = p.getFloat("cfg_sfxVol", 0.90f).coerceIn(0f, 1f)
         applyKeepScreenOn()
         vocalInputLabel = p.getString("lbl_vocal", vocalInputLabel) ?: "INSERT"
