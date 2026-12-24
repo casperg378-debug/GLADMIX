@@ -563,7 +563,7 @@ class MainActivity : Activity() {
                 lastYtPollMs = nowMsPoll
                 try {
                     ytWebView.evaluateJavascript(
-                        "(function(){var vs=document.querySelectorAll('video');for(var i=0;i<vs.length;i++){var v=vs[i];v.style.setProperty('width','100%','important');v.style.setProperty('height','100%','important');v.style.setProperty('left','0px','important');v.style.setProperty('top','0px','important');v.style.setProperty('transform','none','important');v.style.setProperty('object-fit','cover','important');var p=v.parentElement;for(var d=0;d<4&&p;d++){p.style.setProperty('width','100%','important');p.style.setProperty('max-width','100%','important');p.style.setProperty('left','0px','important');p.style.setProperty('right','0px','important');p.style.setProperty('margin-left','0px','important');p.style.setProperty('margin-right','0px','important');p=p.parentElement;}}var ms=document.querySelectorAll('video,audio');for(var j=0;j<ms.length;j++){if(!ms[j].paused&&!ms[j].ended&&ms[j].readyState>2)return '1';}return '0';})();"
+                        "(function(){var ms=document.querySelectorAll('video,audio');for(var j=0;j<ms.length;j++){if(!ms[j].paused&&!ms[j].ended&&ms[j].readyState>2)return '1';}return '0';})();"
                     ) { res ->
                         ytVideoPlaying = (res == "\"1\"" || res == "1")
                     }
@@ -3437,14 +3437,17 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
-                    try {
-                        view?.evaluateJavascript(
-                            "(function(){if(!document.getElementById('gm_fit')){var s=document.createElement('style');s.id='gm_fit';s.innerHTML='#player-container-id,.player-container,.html5-video-player{width:100%!important;max-width:100%!important;left:0!important;right:0!important;margin:0!important;}video,.html5-main-video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:cover!important;}';document.head&&document.head.appendChild(s);}})();",
-                            null
-                        )
-                    } catch (_: Throwable) {}
                     if (activeMusicEq != "FLAT" || engine.channels[1].eqEnabled) applyMusicSystemEq(engine.channels[1])
                 }
+            }
+            setOnTouchListener { v, event ->
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN,
+                    android.view.MotionEvent.ACTION_MOVE -> v.parent?.requestDisallowInterceptTouchEvent(true)
+                    android.view.MotionEvent.ACTION_UP,
+                    android.view.MotionEvent.ACTION_CANCEL -> v.parent?.requestDisallowInterceptTouchEvent(false)
+                }
+                false
             }
             loadUrl("https://m.youtube.com/results?search_query=karaoke+minus+one")
         }
@@ -3457,6 +3460,12 @@ class MainActivity : Activity() {
         mEqHdr.addView(makePanelTitle("PARAMETRIC EQ • CH 2", emeraldColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
+        mEqHdr.addView(makePillBtn("YT ▴", false, accentColor) {
+            scroll.post { scroll.smoothScrollTo(0, 0) }
+        }.apply {
+            textSize = 8f
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(24)).apply { rightMargin = dp(4) })
         val flatMusicBtn = makePillBtn("FLAT", false, mutedText) {
             val ch1 = engine.channels[1]
             ch1.setEqArrays(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f), null, null)
