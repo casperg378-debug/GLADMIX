@@ -113,6 +113,7 @@ class MainActivity : Activity() {
     private lateinit var ytWebView: WebView
     private lateinit var ytVolPill: TextView
     private lateinit var musicEqRow: LinearLayout
+    private var musicEqView: ParametricEqView? = null
     private var ytIframeLoaded = false
     private var lastSentYtVolume = -1
     private var activeMusicEq = "FLAT"
@@ -428,27 +429,37 @@ class MainActivity : Activity() {
         }
     }
 
-    // GLADMIX v0.4.0 Dark Slate-Blue Palette
-    private val bgColor = Color.parseColor("#151e28")
-    private val surfaceColor = Color.parseColor("#1c2835")
-    private val stripColor = Color.parseColor("#202e3d")
-    private val stripSelectedColor = Color.parseColor("#26394d")
-    private val slotBg = Color.parseColor("#16212c")
-    private val borderColor = Color.parseColor("#33485c")
-    private val accentColor = Color.parseColor("#5db4e8")
-    private val cyanColor = Color.parseColor("#38c9e0")
-    private val emeraldColor = Color.parseColor("#36c98e")
-    private val amberColor = Color.parseColor("#e8a54a")
-    private val indigoColor = Color.parseColor("#8a95f5")
-    private val redColor = Color.parseColor("#df5858")
-    private val blueColor = Color.parseColor("#4690db")
-    private val textColor = Color.parseColor("#e8f1f8")
-    private val mutedText = Color.parseColor("#8ea6bd")
+    // GLADMIX v2.0.0 Calm Matte Studio Console Palette (low saturation, easy on eyes)
+    private val bgColor = Color.parseColor("#0d1117")
+    private val surfaceColor = Color.parseColor("#141923")
+    private val stripColor = Color.parseColor("#171d28")
+    private val stripSelectedColor = Color.parseColor("#1e2634")
+    private val slotBg = Color.parseColor("#11161f")
+    private val borderColor = Color.parseColor("#242d3d")
+    private val accentColor = Color.parseColor("#5b9ec4")   // Calm Steel Blue
+    private val cyanColor = Color.parseColor("#56a3b8")     // Muted Slate Cyan
+    private val emeraldColor = Color.parseColor("#4a8b7a")  // Muted Sage Teal
+    private val amberColor = Color.parseColor("#b08e57")    // Warm Brushed Sand
+    private val indigoColor = Color.parseColor("#76689e")   // Dusty Slate Violet
+    private val redColor = Color.parseColor("#b85a5a")      // Muted Brick Coral
+    private val blueColor = Color.parseColor("#4a7ea8")     // Calm Slate Blue
+    private val textColor = Color.parseColor("#e2e8f0")
+    private val mutedText = Color.parseColor("#7d8fa3")
 
-    private val npVocal = Color.parseColor("#2a8bd4")
-    private val npMusic = Color.parseColor("#1f9e8c")
-    private val npFx = Color.parseColor("#6d5ce7")
-    private val npMaster = Color.parseColor("#c9862a")
+    private val npVocal = Color.parseColor("#3f7fa3")
+    private val npMusic = Color.parseColor("#3b7365")
+    private val npFx = Color.parseColor("#5d5180")
+    private val npMaster = Color.parseColor("#947646")
+
+    override fun attachBaseContext(newBase: Context) {
+        val cfg = android.content.res.Configuration(newBase.resources.configuration)
+        if (cfg.fontScale != 1.0f) {
+            cfg.fontScale = 1.0f
+            super.attachBaseContext(newBase.createConfigurationContext(cfg))
+        } else {
+            super.attachBaseContext(newBase)
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -621,7 +632,7 @@ class MainActivity : Activity() {
             rightMargin = dp(5)
         })
         val saveTopBtn = Button(this).apply {
-            text = "SAVE"
+            text = "STORE"
             textSize = 9.5f
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false; minHeight = 0; minimumHeight = 0; minWidth = 0; minimumWidth = 0
@@ -648,7 +659,7 @@ class MainActivity : Activity() {
         })
 
         engineBtn = Button(this).apply {
-            text = "MULAI"
+            text = "ENGINE"
             textSize = 11f
             typeface = Typeface.DEFAULT_BOLD
             includeFontPadding = false; minHeight = 0; minimumHeight = 0
@@ -698,10 +709,10 @@ class MainActivity : Activity() {
             setPadding(dp(12), dp(12), dp(12), dp(12))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) }
         }
-        vCard.addView(makePanelTitle("FX & HARMONY — KETUK UNTUK ON / BYPASS", accentColor))
+        vCard.addView(makePanelTitle("FX RACK — TAP TO BYPASS", accentColor))
         vocalFxGrid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         vCard.addView(vocalFxGrid)
-        vCard.addView(makePanelTitle("MODE HARMONY VOKAL", indigoColor).apply { setPadding(0, dp(10), 0, dp(6)) })
+        vCard.addView(makePanelTitle("HARMONY ENGINE", indigoColor).apply { setPadding(0, dp(10), 0, dp(6)) })
         hrmModeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         vCard.addView(hrmModeRow)
         tapBarSlot = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -815,7 +826,7 @@ class MainActivity : Activity() {
                 keepScreenOnEnabled = !keepScreenOnEnabled
                 applyKeepScreenOn()
                 saveMixerState(false)
-                styleSettingToggle(this, "LAYAR ON", keepScreenOnEnabled, emeraldColor)
+                styleSettingToggle(this, "KEEP AWAKE", keepScreenOnEnabled, emeraldColor)
             }
         }
         btnHapt = Button(this).apply {
@@ -823,7 +834,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 hapticEnabled = !hapticEnabled
                 saveMixerState(false)
-                styleSettingToggle(this, "GETAR PAD", hapticEnabled, amberColor)
+                styleSettingToggle(this, "HAPTICS", hapticEnabled, amberColor)
             }
         }
         btnSfxBoot = Button(this).apply {
@@ -831,12 +842,12 @@ class MainActivity : Activity() {
             setOnClickListener {
                 startupSfxEnabled = !startupSfxEnabled
                 saveMixerState(false)
-                styleSettingToggle(this, "SFX BOOT", startupSfxEnabled, accentColor)
+                styleSettingToggle(this, "BOOT SFX", startupSfxEnabled, accentColor)
             }
         }
-        styleSettingToggle(btnKeep, "LAYAR ON", keepScreenOnEnabled, emeraldColor)
-        styleSettingToggle(btnHapt, "GETAR PAD", hapticEnabled, amberColor)
-        styleSettingToggle(btnSfxBoot, "SFX BOOT", startupSfxEnabled, accentColor)
+        styleSettingToggle(btnKeep, "KEEP AWAKE", keepScreenOnEnabled, emeraldColor)
+        styleSettingToggle(btnHapt, "HAPTICS", hapticEnabled, amberColor)
+        styleSettingToggle(btnSfxBoot, "BOOT SFX", startupSfxEnabled, accentColor)
         toggleRow.addView(btnKeep, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(5) })
         toggleRow.addView(btnHapt, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(5) })
         toggleRow.addView(btnSfxBoot, LinearLayout.LayoutParams(0, dp(38), 1f))
@@ -846,10 +857,10 @@ class MainActivity : Activity() {
             setOnClickListener {
                 engine.directMonitorWetOnly = !engine.directMonitorWetOnly
                 saveMixerState(false)
-                styleSettingToggle(this, "DIRECT MON (WET)", engine.directMonitorWetOnly, cyanColor)
+                styleSettingToggle(this, "WET ONLY MON", engine.directMonitorWetOnly, cyanColor)
             }
         }
-        styleSettingToggle(directMonBtn, "DIRECT MON (WET)", engine.directMonitorWetOnly, cyanColor)
+        styleSettingToggle(directMonBtn, "WET ONLY MON", engine.directMonitorWetOnly, cyanColor)
         uiCtrlCard.addView(directMonBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
         uiCtrlCard.addView(TextView(this).apply {
             text = "Nyalakan saat pakai Direct Monitor Maono PS22 / USB audio agar vokal kering 0 ms & tidak dobel (GLADMIX hanya mengirim efek Reverb, Delay, Harmony & musik)."
@@ -869,7 +880,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("FITUR LIVE PRO • v1.5.6", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.0.2", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -879,7 +890,7 @@ class MainActivity : Activity() {
         recBtnRef = recBtn
         styleSettingToggle(
             recBtn,
-            if (engine.isRecording) "STOP • ${formatRecTime(engine.getRecordedSeconds())}" else "REC WAV",
+            if (engine.isRecording) "STOP • ${formatRecTime(engine.getRecordedSeconds())}" else "MASTER REC",
             engine.isRecording,
             redColor
         )
@@ -908,7 +919,7 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, dp(6), 0, 0)
         }
-        val sceneBtn = makePillBtn("SCENE LAGU", false, accentColor) {
+        val sceneBtn = makePillBtn("SCENES", false, accentColor) {
             showSceneRecallDialog()
         }
         val orientLabels = arrayOf("LAYAR: AUTO", "LAYAR: PORT", "LAYAR: LAND")
@@ -931,7 +942,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 engine.useAaudio = !engine.useAaudio
                 saveMixerState(false)
-                styleSettingToggle(this, "AAUDIO BASIC (ULTRA-LOW)", engine.useAaudio, cyanColor)
+                styleSettingToggle(this, "AAUDIO LOW-LAT", engine.useAaudio, cyanColor)
                 val tip = if (engine.useAaudio) {
                     "AAudio Basic aktif — restart ENGINE (STOP lalu MULAI). Hanya FX dasar."
                 } else {
@@ -940,7 +951,7 @@ class MainActivity : Activity() {
                 Toast.makeText(this@MainActivity, tip, Toast.LENGTH_LONG).show()
             }
         }
-        styleSettingToggle(aaudioBtn, "AAUDIO BASIC (ULTRA-LOW)", engine.useAaudio, cyanColor)
+        styleSettingToggle(aaudioBtn, "AAUDIO LOW-LAT", engine.useAaudio, cyanColor)
         proLiveCard.addView(aaudioBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)).apply { topMargin = dp(6) })
 
         val statusTv = TextView(this).apply {
@@ -963,7 +974,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        sfxCfgCard.addView(makePanelTitle("SOUND PAD SFX & TES AUDIO", amberColor))
+        sfxCfgCard.addView(makePanelTitle("SAMPLER PADS & TEST TONE", amberColor))
         val sfxVolLbl = TextView(this).apply {
             text = "Volume Sound Pad: ${(sfxVolume * 100).roundToInt()}%"
             textSize = 10.5f
@@ -983,11 +994,11 @@ class MainActivity : Activity() {
             })
         }
         val sfxActRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
-        sfxActRow.addView(makePillBtn("STOP SFX", false, redColor) {
+        sfxActRow.addView(makePillBtn("STOP ALL", false, redColor) {
             stopAllSfx()
             Toast.makeText(this, "Semua SFX dihentikan", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(6) })
-        sfxActRow.addView(makePillBtn("TES NADA", false, emeraldColor) {
+        sfxActRow.addView(makePillBtn("TEST TONE", false, emeraldColor) {
             playSfxPad("4")
             Toast.makeText(this, "Memutar nada tes...", Toast.LENGTH_SHORT).show()
         }, LinearLayout.LayoutParams(0, dp(36), 1f))
@@ -1098,9 +1109,9 @@ class MainActivity : Activity() {
                     startupSfxEnabled = true
                     applyKeepScreenOn()
                     sfxSeek.progress = 90
-                    styleSettingToggle(btnKeep, "LAYAR ON", true, emeraldColor)
-                    styleSettingToggle(btnHapt, "GETAR PAD", true, amberColor)
-                    styleSettingToggle(btnSfxBoot, "SFX BOOT", true, accentColor)
+                    styleSettingToggle(btnKeep, "KEEP AWAKE", true, emeraldColor)
+                    styleSettingToggle(btnHapt, "HAPTICS", true, amberColor)
+                    styleSettingToggle(btnSfxBoot, "BOOT SFX", true, accentColor)
                     saveMixerState(false)
                     buildFxTab()
                     buildMixerStrips()
@@ -1121,7 +1132,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        aboutCard.addView(makePanelTitle("TENTANG GLADMIX", accentColor))
+        aboutCard.addView(makePanelTitle("SYSTEM INFO", accentColor))
         val eBadge = TextView(this).apply {
             text = when {
                 engine.isAaudioActive -> "ENGINE: NATIVE C++ AAUDIO (~${engine.estimatedLatencyMs} ms)"
@@ -1163,7 +1174,7 @@ class MainActivity : Activity() {
             setBackgroundColor(surfaceColor)
             setPadding(dp(8), dp(6), dp(8), dp(8))
         }
-        val tabs = listOf("MIXER", "DSP / FX", "YOUTUBE", "SETTING")
+        val tabs = listOf("MIXER", "FX RACK", "MEDIA", "SYSTEM")
         dockButtons.clear()
         tabs.forEachIndexed { idx, title ->
             val b = Button(this).apply {
@@ -1416,7 +1427,7 @@ class MainActivity : Activity() {
             setOnClickListener {
                 toggleAction()
                 abActive = !abActive
-                text = if (abActive) "A/B COMPARE • B (FX AKTIF)" else "A/B COMPARE • A (BYPASS)"
+                text = if (abActive) "A/B • B (ACTIVE)" else "A/B • A (BYPASS)"
                 setTextColor(if (abActive) Color.WHITE else amberColor)
                 background = cardBg(
                     if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
@@ -1426,7 +1437,7 @@ class MainActivity : Activity() {
                 buildMixerStrips()
             }
         }
-        abBtn.text = if (abActive) "A/B COMPARE • B (FX AKTIF)" else "A/B COMPARE • A (BYPASS)"
+        abBtn.text = if (abActive) "A/B • B (ACTIVE)" else "A/B • A (BYPASS)"
         abBtn.setTextColor(if (abActive) Color.WHITE else amberColor)
         abBtn.background = cardBg(
             if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
@@ -1706,11 +1717,11 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("PLUGIN • $currentName (${if (isOn) "ON" else "BYPASS"})")
             .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Selesai") { _, _ -> buildMixerStrips() }
-            .setNegativeButton(if (isOn) "Bypass" else "Aktifkan") { _, _ ->
+            .setPositiveButton("Done") { _, _ -> buildMixerStrips() }
+            .setNegativeButton(if (isOn) "Bypass" else "Enable") { _, _ ->
                 toggleAction(); buildMixerStrips()
             }
-            .setNeutralButton("Ganti / Hapus") { _, _ -> openPluginPicker(safeIdx, slotKey) }
+            .setNeutralButton("Replace / Clear") { _, _ -> openPluginPicker(safeIdx, slotKey) }
             .show()
     }
 
@@ -1896,7 +1907,7 @@ class MainActivity : Activity() {
         AlertDialog.Builder(this)
             .setTitle("Graphic EQ 7-Band • ${ch.name}")
             .setView(root)
-            .setPositiveButton("Selesai") { _, _ -> refreshAll() }
+            .setPositiveButton("Done") { _, _ -> refreshAll() }
             .setNeutralButton("Parametric EQ") { _, _ -> showVisualEqDialog(safeIdx) }
             .setNegativeButton("Reset 0 dB") { _, _ ->
                 ch.setEqArrays(FloatArray(7) { 0f }, null, null)
@@ -2107,7 +2118,6 @@ class MainActivity : Activity() {
                     })
                 })
             }
-            addMusicExtra("Karaoke Vocal Cut (M/S)", 100, (ch.musicVocalCut * 100f).roundToInt(), { "$it%" }) { ch.musicVocalCut = it / 100f }
             addMusicExtra("Sub-Bass Punch (72 Hz)", 100, (ch.musicBassPunch * 100f).roundToInt(), { "$it%" }) { ch.musicBassPunch = it / 100f }
             addMusicExtra("Stereo Width", 180, (ch.musicStereoWidth * 100f).roundToInt(), { "$it%" }) { ch.musicStereoWidth = it / 100f }
         }
@@ -2115,13 +2125,13 @@ class MainActivity : Activity() {
         val dlg = AlertDialog.Builder(this)
             .setTitle("PRO EQ 7-BAND • ${ch.name} (${if (ch.eqEnabled) "ON" else "BYPASS"})")
             .setView(ScrollView(this).apply { addView(container) })
-            .setPositiveButton("Selesai") { _, _ -> buildMixerStrips() }
+            .setPositiveButton("Done") { _, _ -> buildMixerStrips() }
             .setNegativeButton(if (ch.eqEnabled) "Bypass" else "Aktifkan") { _, _ ->
                 ch.eqEnabled = !ch.eqEnabled
                 if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
                 buildMixerStrips()
             }
-            .setNeutralButton("Ganti / Hapus") { _, _ -> openPluginPicker(safeIdx, slotKey) }
+            .setNeutralButton("Replace / Clear") { _, _ -> openPluginPicker(safeIdx, slotKey) }
             .create()
         val rtaRun = object : Runnable {
             override fun run() {
@@ -2365,7 +2375,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(5), dp(3), dp(5), dp(4))
             }
-            s2.addView(makeSecTag("PLUGIN"))
+            s2.addView(makeSecTag("INSERTS"))
             val slotColorFor = { name: String ->
                 val l = name.lowercase()
                 when {
@@ -2387,7 +2397,7 @@ class MainActivity : Activity() {
             val addSlot = { slotKey: String ->
                 val rawName = customPluginNames[slotKey] ?: ""
                 val isEmpty = rawName.isBlank() || rawName.equals("Kosong", ignoreCase = true)
-                val shownLbl = if (isEmpty) "+ Pilih" else rawName
+                val shownLbl = if (isEmpty) "+ EMPTY" else rawName
                 val on = if (isEmpty) false else isSlotPluginEnabled(ch, rawName)
                 val col = if (isEmpty) mutedText else slotColorFor(rawName)
                 s2.addView(makeSlotBtn(shownLbl, on, col) {
@@ -2459,7 +2469,7 @@ class MainActivity : Activity() {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(5), dp(2), dp(5), dp(4))
             }
-            s3.addView(makeSecTag(if (idx == 2) "FX LEVEL" else "SENDS"))
+            s3.addView(makeSecTag(if (idx == 2) "FX RETURN" else "BUS SENDS"))
             if (idx == 2) {
                 s3.addView(makeSendBar(sendTargets["2_0"] ?: "REV", (ch.reverbSend * 100).roundToInt(), { showSendTargetPicker("2_0") }) { ch.reverbSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
                 s3.addView(makeSendBar(sendTargets["2_1"] ?: "DLY", (ch.echoSend * 100).roundToInt(), { showSendTargetPicker("2_1") }) { ch.echoSend = it / 100f }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(19)).apply { bottomMargin = dp(1) })
@@ -2567,10 +2577,10 @@ class MainActivity : Activity() {
             estrip.addView(es1)
 
             val es2 = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(5), dp(3), dp(5), dp(4)) }
-            es2.addView(makeSecTag("PLUGIN"))
+            es2.addView(makeSecTag("INSERTS"))
             ec.plugins.forEachIndexed { pIdx, (pName, pOn) ->
                 val isEmpty = pName.isBlank() || pName.equals("Kosong", ignoreCase = true)
-                es2.addView(makeSlotBtn(if (isEmpty) "+ Pilih" else pName, if (isEmpty) false else pOn, if (isEmpty) mutedText else accent) {
+                es2.addView(makeSlotBtn(if (isEmpty) "+ EMPTY" else pName, if (isEmpty) false else pOn, if (isEmpty) mutedText else accent) {
                     showExtraPluginDialog(eIdx, pIdx)
                 }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
             }
@@ -2621,7 +2631,7 @@ class MainActivity : Activity() {
                 }
             }
             enp.addView(TextView(this).apply { text = ec.name; textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.WHITE); gravity = Gravity.CENTER })
-            enp.addView(TextView(this).apply { text = "TAHAN: HAPUS"; textSize = 6.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#e0f2fe")); gravity = Gravity.CENTER })
+            enp.addView(TextView(this).apply { text = "HOLD: DEL"; textSize = 6.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(Color.parseColor("#e0f2fe")); gravity = Gravity.CENTER })
             estrip.addView(enp)
             mixerContainer.addView(estrip, LinearLayout.LayoutParams(chStripW, LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = stripGap })
         }
@@ -3081,30 +3091,26 @@ class MainActivity : Activity() {
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
 
-        val headerTv = makePanelTitle("YOUTUBE MUSIC / KARAOKE — CHANNEL 2 (STEREO)", accentColor)
+        val headerTv = makePanelTitle("MEDIA PLAYER — CH 2 (STEREO)", accentColor)
         card.addView(headerTv)
 
         val inputRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(6)) }
         ytInput = EditText(this).apply {
-            hint = "Tempel link YouTube atau cari lagu karaoke..."
+            hint = "Paste URL or search backing track..."
             setHintTextColor(mutedText); setTextColor(textColor); textSize = 11.5f; isSingleLine = true
             background = cardBg(slotBg, borderColor, 8, 1); setPadding(dp(10), dp(6), dp(10), dp(6))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
         }
         inputRow.addView(ytInput)
-        inputRow.addView(makePillBtn("MUAT", true) { loadYoutubeFromInput() }, LinearLayout.LayoutParams(dp(60), dp(34)))
+        inputRow.addView(makePillBtn("LOAD", true) { loadYoutubeFromInput() }, LinearLayout.LayoutParams(dp(60), dp(34)))
         card.addView(inputRow)
 
         val ctrlRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6)) }
-        ctrlRow.addView(makePillBtn("KARAOKE", false) {
-            ytIframeLoaded = false
-            ytWebView.loadUrl("https://m.youtube.com/results?search_query=karaoke+indonesia")
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
         ctrlRow.addView(makePillBtn("RELOAD", false) { ytWebView.reload() }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
 
         var ytExpanded = false
         val expandBtn = Button(this).apply {
-            text = "LUAS"
+            text = "EXPAND"
             textSize = 9.5f
             typeface = Typeface.DEFAULT_BOLD
             setTextColor(accentColor)
@@ -3153,22 +3159,64 @@ class MainActivity : Activity() {
         col.addView(card)
 
         val mEqHdr = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        mEqHdr.addView(makePanelTitle("EQ MUSIK (20 PRESET • CH 2)", emeraldColor).apply {
+        mEqHdr.addView(makePanelTitle("PARAMETRIC EQ • CH 2", emeraldColor).apply {
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         })
-        mEqHdr.addView(makePillBtn("PRO EQ 7-BAND ▾", false, cyanColor) {
+        val flatMusicBtn = makePillBtn("FLAT", false, mutedText) {
+            val ch1 = engine.channels[1]
+            ch1.setEqArrays(floatArrayOf(0f, 0f, 0f, 0f, 0f, 0f, 0f), null, null)
+            ch1.eqEnabled = false
+            activeMusicEq = "FLAT"
+            applyMusicSystemEq(ch1)
+            buildMusicEqRow()
+        }.apply {
+            textSize = 8f
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        mEqHdr.addView(flatMusicBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(24)).apply { rightMargin = dp(4) })
+        mEqHdr.addView(makePillBtn("EXPAND ▾", false, cyanColor) {
             showVisualEqDialog(1, "1_eq", "Pro EQ 7-Band")
         }.apply {
             textSize = 8f
             setPadding(dp(8), dp(2), dp(8), dp(2))
-        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(25)))
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(24)))
         eqCard.addView(mEqHdr)
-        musicEqRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(3), 0, dp(2)) }
-        val musicEqScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            addView(musicEqRow)
+
+        // Direct interactive 7-band parametric EQ (no preset chips)
+        val ch1Init = engine.channels[1]
+        val embeddedEq = ParametricEqView(
+            this,
+            hpfEnabled = ch1Init.hpfEnabled,
+            hpfFreq = ch1Init.hpfFreq,
+            subFreq = ch1Init.eqSubFreq,
+            subDb = ch1Init.eqSubDb,
+            lowFreq = ch1Init.eqLowFreq,
+            lowDb = ch1Init.eqLowDb,
+            lowMidFreq = ch1Init.eqLowMidFreq,
+            lowMidDb = ch1Init.eqLowMidDb,
+            midFreq = ch1Init.eqMidFreq,
+            midDb = ch1Init.eqMidDb,
+            upperMidFreq = ch1Init.eqUpperMidFreq,
+            upperMidDb = ch1Init.eqUpperMidDb,
+            presFreq = ch1Init.eqPresFreq,
+            presDb = ch1Init.eqPresenceDb,
+            highFreq = ch1Init.eqHighFreq,
+            highDb = ch1Init.eqHighDb,
+            qs = ch1Init.getEqQs()
+        ) { gains, freqs ->
+            val ch1 = engine.channels[1]
+            ch1.setEqArrays(gains, freqs, null)
+            ch1.eqEnabled = true
+            activeMusicEq = "CUSTOM"
+            applyMusicSystemEq(ch1)
         }
-        eqCard.addView(musicEqScroll)
+        musicEqView = embeddedEq
+        val eqHeightDp = if (isLandscape()) 112 else 136
+        eqCard.addView(embeddedEq, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(eqHeightDp)).apply {
+            topMargin = dp(4)
+            bottomMargin = dp(2)
+        })
+        musicEqRow = LinearLayout(this).apply { visibility = View.GONE }
 
         val localTitle = TextView(this).apply {
             text = "Musik lokal (Native C++ EQ): Belum ada lagu"
@@ -3228,28 +3276,8 @@ class MainActivity : Activity() {
     }
 
     private fun buildMusicEqRow() {
-        musicEqRow.removeAllViews()
-        EqPresetCatalog.musicPresets.forEachIndexed { i, preset ->
-            val active = activeMusicEq.equals(preset.id, ignoreCase = true)
-            val b = makePillBtn(preset.label, active, preset.accentColor) {
-                activeMusicEq = preset.id
-                val ch1 = engine.channels[1]
-                ch1.setEqArrays(preset.gains, preset.freqs, preset.qs)
-                ch1.musicVocalCut = preset.vocalCut
-                ch1.musicBassPunch = preset.bassPunch
-                ch1.musicStereoWidth = preset.stereoWidth
-                ch1.eqEnabled = (preset.id != "FLAT")
-                applyMusicSystemEq(ch1)
-                buildMusicEqRow()
-                val note = if (musicEqReady) "Native + System FX aktif" else "Native C++ EQ aktif"
-                Toast.makeText(this, "EQ Musik: ${preset.label} — ${preset.desc} ($note)", Toast.LENGTH_SHORT).show()
-            }
-            b.textSize = 9f
-            b.setPadding(dp(11), dp(4), dp(11), dp(4))
-            musicEqRow.addView(b, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(32)).apply {
-                if (i < EqPresetCatalog.musicPresets.lastIndex) rightMargin = dp(4)
-            })
-        }
+        val ch1 = engine.channels[1]
+        musicEqView?.setParams(ch1.hpfEnabled, ch1.hpfFreq, ch1.getEqGains(), ch1.getEqFreqs(), ch1.getEqQs())
     }
 
     private fun buildPresetTab() {
@@ -3593,51 +3621,22 @@ class MainActivity : Activity() {
 
     private fun playFuturisticStartupSound() {
         if (!startupSfxEnabled) return
-        // 1. Synthesize futuristic rising harmonic sweep + shimmer chord in background thread
-        Thread {
+        // Plays full studio-mixed intro (futuristic sweep + "GLADMIX! Mix your voice! Mix your live!" + shimmer tail)
+        uiHandler.postDelayed({
+            if (!startupSfxEnabled || isFinishing || isDestroyed) return@postDelayed
             try {
-                val sr = 44100
-                val durSec = 0.85
-                val samples = (sr * durSec).toInt()
-                val pcm = ShortArray(samples)
-                var phase1 = 0.0
-                var phase2 = 0.0
-                for (i in 0 until samples) {
-                    val t = i.toDouble() / sr
-                    val env = kotlin.math.sin(Math.PI * (i.toDouble() / samples)).coerceIn(0.0, 1.0)
-                    val f1 = 220.0 + 780.0 * (t / durSec) * (t / durSec) // sweeping rising synth
-                    val f2 = 440.0 + 440.0 * (t / durSec)                 // harmonic shimmer
-                    phase1 += 2.0 * Math.PI * f1 / sr
-                    phase2 += 2.0 * Math.PI * f2 / sr
-                    val s = (kotlin.math.sin(phase1) * 0.42 + kotlin.math.sin(phase2) * 0.28 +
-                        kotlin.math.sin(phase2 * 1.5) * 0.14) * env * 0.55
-                    pcm[i] = (s * Short.MAX_VALUE).toInt().coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()).toShort()
+                val vo = MediaPlayer.create(this, R.raw.startup_vo) ?: return@postDelayed
+                vo.setVolume(1.0f, 1.0f)
+                vo.setOnCompletionListener { mp ->
+                    try { mp.release() } catch (_: Throwable) {}
                 }
-                val track = AudioTrack.Builder()
-                    .setAudioAttributes(
-                        AudioAttributes.Builder()
-                            .setUsage(AudioAttributes.USAGE_MEDIA)
-                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                            .build()
-                    )
-                    .setAudioFormat(
-                        AudioFormat.Builder()
-                            .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                            .setSampleRate(sr)
-                            .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                            .build()
-                    )
-                    .setBufferSizeInBytes(pcm.size * 2)
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                track.write(pcm, 0, pcm.size)
-                track.play()
-                Thread.sleep(920L)
-                track.stop()
-                track.release()
+                vo.setOnErrorListener { mp, _, _ ->
+                    try { mp.release() } catch (_: Throwable) {}
+                    true
+                }
+                vo.start()
             } catch (_: Throwable) {}
-        }.start()
-
+        }, 120L)
     }
 
     private fun saveMixerState(showToast: Boolean) {
@@ -3766,7 +3765,7 @@ class MainActivity : Activity() {
             ch.eqUpperMidQ = p.getFloat("ch_${idx}_eqUMQ", ch.eqUpperMidQ)
             ch.eqPresQ = p.getFloat("ch_${idx}_eqPQ", ch.eqPresQ)
             ch.eqHighQ = p.getFloat("ch_${idx}_eqHQ", ch.eqHighQ)
-            ch.musicVocalCut = p.getFloat("ch_${idx}_mVC", ch.musicVocalCut)
+            ch.musicVocalCut = 0f
             ch.musicBassPunch = p.getFloat("ch_${idx}_mBP", ch.musicBassPunch)
             ch.musicStereoWidth = p.getFloat("ch_${idx}_mSW", ch.musicStereoWidth)
             ch.pingPongEnabled = p.getBoolean("ch_${idx}_ppEn", ch.pingPongEnabled)
@@ -3856,9 +3855,15 @@ class MainActivity : Activity() {
 
     private fun styleSettingToggle(b: Button, label: String, on: Boolean, color: Int) {
         b.text = "$label: ${if (on) "ON" else "OFF"}"
-        b.textSize = 9.2f
+        b.maxLines = 1
+        b.ellipsize = android.text.TextUtils.TruncateAt.END
+        b.includeFontPadding = false
+        b.minWidth = 0
+        b.minimumWidth = 0
+        b.setPadding(dp(4), 0, dp(4), 0)
+        b.setAutoSizeTextTypeUniformWithConfiguration(7, 10, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         b.setTextColor(if (on) Color.WHITE else mutedText)
-        b.background = cardBg(if (on) Color.parseColor("#183247") else slotBg, if (on) color else borderColor, 8, 1)
+        b.background = cardBg(if (on) Color.parseColor("#1a2533") else slotBg, if (on) color else borderColor, 8, 1)
     }
 
     private fun isLandscape(): Boolean {
@@ -3963,7 +3968,7 @@ class MainActivity : Activity() {
             val saved = engine.stopRecording()
             try { mediaProjection?.stop() } catch (_: Throwable) {}
             mediaProjection = null
-            recBtnRef?.let { styleSettingToggle(it, "REC WAV", false, redColor) }
+            recBtnRef?.let { styleSettingToggle(it, "MASTER REC", false, redColor) }
             val msg = if (saved != null) "Tersimpan: ${saved.name}" else "Rekaman dihentikan"
             recStatusTv?.text = msg
             Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
@@ -3988,13 +3993,13 @@ class MainActivity : Activity() {
     private fun showSceneRecallDialog() {
         val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
         val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
-        val items = mutableListOf<String>("+ Simpan Scene Lagu Baru...")
+        val items = mutableListOf<String>("+ Store New Scene...")
         for (i in 0 until arr.length()) {
             val o = arr.optJSONObject(i)
             items.add(o?.optString("name", "Scene ${i + 1}") ?: "Scene ${i + 1}")
         }
         AlertDialog.Builder(this)
-            .setTitle("SCENE RECALL (Preset per Lagu)")
+            .setTitle("SCENE RECALL")
             .setItems(items.toTypedArray()) { _, which ->
                 if (which == 0) {
                     val et = EditText(this).apply { hint = "Misal: Pop Ballad / Dangdut Live" }
