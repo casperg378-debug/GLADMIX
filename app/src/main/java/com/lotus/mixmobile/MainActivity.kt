@@ -190,7 +190,14 @@ class MainActivity : Activity() {
             val viz = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
             val targetSize = 1024.coerceIn(range[0], range[1])
-            viz.captureSize = targetSize
+            try {
+                viz.captureSize = targetSize
+            } catch (_: Throwable) {
+                viz.captureSize = range[0].coerceAtLeast(128)
+            }
+            try {
+                viz.scalingMode = Visualizer.SCALING_MODE_NORMALIZED
+            } catch (_: Throwable) {}
             viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
                     if (waveform == null || waveform.isEmpty()) return
@@ -205,6 +212,34 @@ class MainActivity : Activity() {
                     val rms = kotlin.math.sqrt(sumSq / waveform.size).toFloat()
                     rawMusicPeak = (rms * 1.9f + peak * 0.45f).coerceIn(0f, 1.0f)
                     if (rawMusicPeak > 0.01f) musicVizActive = true
+
+                    // Real Goertzel 7-band frequency analysis fallback if OEM ROM zeroes onFftDataCapture
+                    if (!musicFftActive && waveform.size >= 64 && rms > 0.008f) {
+                        val srHz = if (samplingRate > 100000) samplingRate / 1000.0 else 48000.0
+                        val centers = doubleArrayOf(65.0, 160.0, 360.0, 880.0, 2100.0, 4800.0, 10500.0)
+                        val gains = doubleArrayOf(1.1, 1.1, 1.2, 1.35, 1.6, 1.9, 2.3)
+                        val len = waveform.size
+                        for (j in 0..6) {
+                            val w = 2.0 * Math.PI * centers[j] / srHz
+                            val coeff = 2.0 * kotlin.math.cos(w)
+                            var s0 = 0.0
+                            var s1 = 0.0
+                            var s2 = 0.0
+                            for (i in 0 until len) {
+                                val x = ((waveform[i].toInt() and 0xFF) - 128) / 128.0
+                                s0 = x + coeff * s1 - s2
+                                s2 = s1
+                                s1 = s0
+                            }
+                            val pwr = kotlin.math.sqrt((s1 * s1 + s2 * s2 - coeff * s1 * s2).coerceAtLeast(0.0)) / len
+                            val norm = (kotlin.math.log10(1.0 + pwr * gains[j] * 18.0) / 1.35).toFloat().coerceIn(0f, 1f)
+                            realFftBands[j] = if (norm > realFftBands[j]) {
+                                realFftBands[j] * 0.25f + norm * 0.75f
+                            } else {
+                                realFftBands[j] * 0.70f + norm * 0.30f
+                            }
+                        }
+                    }
                 }
                 override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
                     if (fft == null || fft.size < 16) return
@@ -480,7 +515,7 @@ class MainActivity : Activity() {
                 lastYtPollMs = nowMsPoll
                 try {
                     ytWebView.evaluateJavascript(
-                        "(function(){var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused&&!ms[i].ended&&ms[i].readyState>2)return '1';}return '0';})();"
+                        "(function(){if(!document.getElementById('gm_fit')){var s=document.createElement('style');s.id='gm_fit';s.innerHTML='#player-container-id,.player-container,.html5-video-player{width:100%!important;max-width:100%!important;left:0!important;right:0!important;margin:0!important;}video,.html5-main-video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:cover!important;}';document.head&&document.head.appendChild(s);}var ms=document.querySelectorAll('video,audio');for(var i=0;i<ms.length;i++){if(!ms[i].paused&&!ms[i].ended&&ms[i].readyState>2)return '1';}return '0';})();"
                     ) { res ->
                         ytVideoPlaying = (res == "\"1\"" || res == "1")
                     }
@@ -493,20 +528,13 @@ class MainActivity : Activity() {
                     val isActuallyPlaying = (ytVideoPlaying || localMusicPlaying) && ytActive && ch1Audible
                     val srcLevels = engine.rtaLevels
                     val n = srcLevels.size
-                    if (isActuallyPlaying && musicFftActive) {
+                    if (isActuallyPlaying && (musicFftActive || musicVizActive)) {
                         val combined = FloatArray(n) { i ->
                             val realBin = if (i < realFftBands.size) realFftBands[i] else 0f
                             val engBin = if (engine.isRunning) srcLevels[i] else 0f
                             maxOf(realBin, engBin)
                         }
                         mEq.setRtaLevels(combined)
-                    } else if (isActuallyPlaying && smoothMusicLevel > 0.015f) {
-                        // ROM without FFT permission fallback: proportional to real music RMS
-                        val scaled = FloatArray(n) { i ->
-                            val tilt = (1.0f - (i * 0.08f)).coerceAtLeast(0.45f)
-                            (smoothMusicLevel * tilt).coerceIn(0f, 1f)
-                        }
-                        mEq.setRtaLevels(scaled)
                     } else if (engine.isRunning && !isActuallyPlaying) {
                         mEq.setRtaLevels(srcLevels)
                     } else {
@@ -1007,7 +1035,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.4", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.5", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -3320,6 +3348,12 @@ class MainActivity : Activity() {
                 override fun onPageFinished(view: WebView?, url: String?) {
                     super.onPageFinished(view, url)
                     pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
+                    try {
+                        view?.evaluateJavascript(
+                            "(function(){if(!document.getElementById('gm_fit')){var s=document.createElement('style');s.id='gm_fit';s.innerHTML='#player-container-id,.player-container,.html5-video-player{width:100%!important;max-width:100%!important;left:0!important;right:0!important;margin:0!important;}video,.html5-main-video{width:100%!important;height:100%!important;left:0!important;top:0!important;object-fit:cover!important;}';document.head&&document.head.appendChild(s);}})();",
+                            null
+                        )
+                    } catch (_: Throwable) {}
                     if (activeMusicEq != "FLAT" || engine.channels[1].eqEnabled) applyMusicSystemEq(engine.channels[1])
                 }
             }
