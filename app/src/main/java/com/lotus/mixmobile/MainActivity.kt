@@ -189,7 +189,7 @@ class MainActivity : Activity() {
         try {
             val viz = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            val targetSize = 512.coerceIn(range[0], range[1])
+            val targetSize = 1024.coerceIn(range[0], range[1])
             viz.captureSize = targetSize
             viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
@@ -208,38 +208,36 @@ class MainActivity : Activity() {
                 }
                 override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
                     if (fft == null || fft.size < 16) return
-                    // samplingRate from Android Visualizer is in milliHertz
                     val srHz = if (samplingRate > 100000) samplingRate / 1000.0 else 48000.0
                     val numBins = fft.size / 2
                     val binHz = srHz / fft.size.toDouble()
-                    val edges = doubleArrayOf(20.0, 85.0, 200.0, 450.0, 1200.0, 3000.0, 6500.0, 16000.0)
-                    val sums = DoubleArray(7)
-                    val counts = IntArray(7)
+                    val edges = doubleArrayOf(20.0, 95.0, 220.0, 500.0, 1250.0, 3200.0, 6800.0, 18000.0)
+                    val peaks = DoubleArray(7)
+                    // Explicitly map bin 1 (~47 Hz at 1024/48kHz) to SUB so kicks punch Band 0
+                    peaks[0] = kotlin.math.hypot(fft[2].toDouble(), fft[3].toDouble())
                     for (k in 1 until numBins) {
                         val re = fft[2 * k].toDouble()
                         val im = fft[2 * k + 1].toDouble()
                         val mag = kotlin.math.hypot(re, im)
                         val freq = k * binHz
-                        var b = -1
                         for (j in 0..6) {
-                            if (freq >= edges[j] && freq < edges[j + 1]) { b = j; break }
-                        }
-                        if (b >= 0) {
-                            sums[b] += mag
-                            counts[b]++
+                            if (freq >= edges[j] && freq < edges[j + 1]) {
+                                if (mag > peaks[j]) peaks[j] = mag
+                                break
+                            }
                         }
                     }
+                    val scale = doubleArrayOf(1.05, 1.15, 1.25, 1.35, 1.55, 1.85, 2.25)
                     var anyEnergy = false
                     for (j in 0..6) {
-                        val avg = if (counts[j] > 0) (sums[j] / counts[j]) else 0.0
-                        // Log-scaled boost so highs (AIR/PRES) respond visibly alongside bass (SUB/LOW)
-                        val bandBoost = 1.0 + j * 0.28
-                        val norm = (kotlin.math.ln(1.0 + avg * 0.14 * bandBoost) / 2.85).toFloat().coerceIn(0f, 1f)
-                        if (norm > 0.02f) anyEnergy = true
-                        realFftBands[j] = if (norm > realFftBands[j]) {
-                            realFftBands[j] * 0.30f + norm * 0.70f
+                        val dbNorm = if (peaks[j] > 0.8) {
+                            (kotlin.math.log10(1.0 + peaks[j] * scale[j] * 0.42) / 1.85).toFloat().coerceIn(0f, 1f)
+                        } else 0f
+                        if (dbNorm > 0.03f) anyEnergy = true
+                        realFftBands[j] = if (dbNorm > realFftBands[j]) {
+                            realFftBands[j] * 0.22f + dbNorm * 0.78f
                         } else {
-                            realFftBands[j] * 0.78f + norm * 0.22f
+                            realFftBands[j] * 0.68f + dbNorm * 0.32f
                         }
                     }
                     if (anyEnergy) musicFftActive = true
@@ -512,8 +510,8 @@ class MainActivity : Activity() {
                     } else if (engine.isRunning && !isActuallyPlaying) {
                         mEq.setRtaLevels(srcLevels)
                     } else {
-                        realFftBands.fill(0f)
-                        mEq.setRtaLevels(FloatArray(n))
+                        for (j in realFftBands.indices) realFftBands[j] *= 0.65f
+                        mEq.setRtaLevels(realFftBands)
                     }
                 }
             }
@@ -1009,7 +1007,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.2", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.4", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -3186,16 +3184,7 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildYoutubeTab(): View {
         // Use full-height vertical LinearLayout so YouTube fills all remaining screen space
-        val ytScroll = object : ScrollView(this) {
-            override fun requestChildRectangleOnScreen(child: View, rectangle: android.graphics.Rect, immediate: Boolean): Boolean {
-                // Prevent automatic jump down toward EQ card while typing in YouTube search bar
-                return false
-            }
-        }.apply {
-            isFillViewport = true
-            isVerticalScrollBarEnabled = false
-            descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
-        }
+        // Fixed non-scrolling root container so YouTube WebView handles search & keyboard Enter smoothly
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(8), dp(6), dp(8), dp(6))
@@ -3207,9 +3196,10 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(8), dp(8), dp(8))
             layoutParams = LinearLayout.LayoutParams(
                 LinearLayout.LayoutParams.MATCH_PARENT,
-                dp(if (isLandscape()) 310 else 540)
+                0,
+                1f
             ).apply {
-                bottomMargin = dp(8)
+                bottomMargin = dp(6)
             }
         }
 
@@ -3219,6 +3209,29 @@ class MainActivity : Activity() {
             setPadding(dp(8), dp(5), dp(8), dp(5))
             layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
         }
+        // Sleek pull-up/toggle bar visible only when YouTube is in EXPAND mode
+        // lets user peek & tweak Parametric EQ without ScrollView fighting YouTube search/scroll
+        var expandedEqShown = false
+        val eqPeekBar = TextView(this).apply {
+            text = "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(emeraldColor)
+            gravity = Gravity.CENTER
+            background = cardBg(surfaceColor, borderColor, 8, 1)
+            setPadding(dp(10), dp(7), dp(10), dp(7))
+            visibility = View.GONE
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(2) }
+            setOnClickListener {
+                expandedEqShown = !expandedEqShown
+                eqCard.visibility = if (expandedEqShown) View.VISIBLE else View.GONE
+                text = if (expandedEqShown) "▼  SEMBUNYIKAN PARAMETRIC EQ" else "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
+            }
+        }
+
 
         val headerTv = makePanelTitle("MEDIA PLAYER — CH 2 (STEREO)", accentColor)
         card.addView(headerTv)
@@ -3241,7 +3254,6 @@ class MainActivity : Activity() {
                     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                     imm?.hideSoftInputFromWindow(windowToken, 0)
                     clearFocus()
-                    ytScroll.post { ytScroll.scrollTo(0, 0) }
                     true
                 } else false
             }
@@ -3251,7 +3263,6 @@ class MainActivity : Activity() {
                     val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
                     imm?.hideSoftInputFromWindow(windowToken, 0)
                     clearFocus()
-                    ytScroll.post { ytScroll.scrollTo(0, 0) }
                     true
                 } else false
             }
@@ -3275,18 +3286,12 @@ class MainActivity : Activity() {
             minimumWidth = 0
             setOnClickListener {
                 ytExpanded = !ytExpanded
+                expandedEqShown = false
                 inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                 headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                 eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
-                val lp = card.layoutParams
-                if (ytExpanded) {
-                    val fullH = (ytScroll.height - dp(12)).coerceAtLeast(dp(560))
-                    lp.height = fullH
-                    ytScroll.post { ytScroll.scrollTo(0, 0) }
-                } else {
-                    lp.height = dp(if (isLandscape()) 310 else 540)
-                }
-                card.layoutParams = lp
+                eqPeekBar.visibility = if (ytExpanded) View.VISIBLE else View.GONE
+                eqPeekBar.text = "▲  PARAMETRIC EQ • CH 2  (KETUK BUKA)"
                 card.requestLayout()
                 text = if (ytExpanded) "NORMAL" else "EXPAND"
                 background = cardBg(if (ytExpanded) Color.parseColor("#1e3b56") else slotBg, accentColor, 7, 1)
@@ -3376,7 +3381,7 @@ class MainActivity : Activity() {
             applyMusicSystemEq(ch1)
         }
         musicEqView = embeddedEq
-        val eqHeightDp = if (isLandscape()) 178 else 220
+        val eqHeightDp = if (isLandscape()) 145 else 192
         eqCard.addView(embeddedEq, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(eqHeightDp)).apply {
             topMargin = dp(4)
             bottomMargin = dp(2)
@@ -3414,6 +3419,7 @@ class MainActivity : Activity() {
         localRow.addView(playPauseBtn, LinearLayout.LayoutParams(0, dp(27), 1f).apply { rightMargin = dp(4) })
         localRow.addView(stopLocalBtn, LinearLayout.LayoutParams(0, dp(27), 1f))
         eqCard.addView(localRow)
+        col.addView(eqPeekBar)
         col.addView(eqCard)
 
         // Keep topbar pinned and YouTube WebView roomy when soft keyboard opens
@@ -3429,19 +3435,18 @@ class MainActivity : Activity() {
                 lastKbOpen = kbOpen
                 if (kbOpen) {
                     eqCard.visibility = View.GONE
-                    headerTv.visibility = View.GONE
-                    inputRow.visibility = if (ytInput.hasFocus()) View.VISIBLE else View.GONE
-                    ytScroll.post { ytScroll.scrollTo(0, 0) }
+                    eqPeekBar.visibility = View.GONE
+                    if (!ytInput.hasFocus()) inputRow.visibility = View.GONE
                 } else {
-                    eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
+                    eqCard.visibility = if (ytExpanded && !expandedEqShown) View.GONE else View.VISIBLE
+                    eqPeekBar.visibility = if (ytExpanded) View.VISIBLE else View.GONE
                     headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                     inputRow.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                 }
             }
         }
 
-        ytScroll.addView(col, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
-        return ytScroll
+        return col
     }
 
     private fun buildMusicEqRow() {
