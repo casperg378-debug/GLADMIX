@@ -148,6 +148,22 @@ class MainActivity : Activity() {
     private val playbackRta = PlaybackRtaAnalyzer()
     private var realRtaBtn: TextView? = null
     private var realRtaStatusTv: TextView? = null
+    @Volatile private var ytCurrentTimeSec: Double = 0.0
+    @Volatile private var ytDurationSec: Double = 0.0
+    @Volatile private var ytVideoKey: String = "global"
+    private var autoCueEnabled: Boolean = false
+    private var lastFiredCueKey: String = ""
+    private var lastFiredCueSec: Int = -1
+    private var lastCueCheckSec: Double = -1.0
+    private var cueBtnRef: Button? = null
+    private var cueTimerTvRef: TextView? = null
+    private var cueCaptureBtnRef: TextView? = null
+    private var cueRefreshListFn: (() -> Unit)? = null
+    private var autoFxEnabled: Boolean = false
+    private var autoFxMutedByPause: Boolean = false
+    private var lastYtPlayingTrueMs: Long = 0L
+    private var autoFxSnap = BooleanArray(7)
+    private var autoFxBtnRef: Button? = null
     private var musicEqFx: Equalizer? = null
     private var musicEqReady = false
     private var musicBassFx: BassBoost? = null
@@ -563,9 +579,32 @@ class MainActivity : Activity() {
                 lastYtPollMs = nowMsPoll
                 try {
                     ytWebView.evaluateJavascript(
-                        "(function(){var ms=document.querySelectorAll('video,audio');for(var j=0;j<ms.length;j++){if(!ms[j].paused&&!ms[j].ended&&ms[j].readyState>2)return '1';}return '0';})();"
+                        "(function(){var v=document.querySelector('video');var ms=document.querySelectorAll('video,audio');var p='0';for(var j=0;j<ms.length;j++){if(!ms[j].paused&&!ms[j].ended&&ms[j].readyState>2){p='1';break;}}var t=v?Math.floor(v.currentTime||0):0;var d=v&&isFinite(v.duration)?Math.floor(v.duration):0;return p+'|'+t+'|'+d+'|'+location.href;})();"
                     ) { res ->
-                        ytVideoPlaying = (res == "\"1\"" || res == "1")
+                        val clean = res?.trim()?.trim('"') ?: ""
+                        val parts = clean.split('|')
+                        if (parts.size >= 3) {
+                            ytVideoPlaying = (parts[0] == "1")
+                            ytCurrentTimeSec = parts[1].toDoubleOrNull() ?: 0.0
+                            ytDurationSec = parts[2].toDoubleOrNull() ?: 0.0
+                            if (parts.size >= 4) {
+                                val nextKey = extractYtVideoKey(parts[3])
+                                if (nextKey != ytVideoKey) {
+                                    ytVideoKey = nextKey
+                                    lastFiredCueSec = -1
+                                    lastFiredCueKey = ""
+                                    lastCueCheckSec = -1.0
+                                    cueRefreshListFn?.invoke()
+                                }
+                            }
+                            val tsText = "${formatCueTime(ytCurrentTimeSec)} / ${formatCueTime(ytDurationSec)}"
+                            cueTimerTvRef?.text = tsText
+                            cueCaptureBtnRef?.text = "+ Tangkap Detik (${formatCueTime(ytCurrentTimeSec)})"
+                            checkAndFireAutoCue(ytCurrentTimeSec)
+                            updateAutoFxState(ytVideoPlaying)
+                        } else {
+                            ytVideoPlaying = (res == "\"1\"" || res == "1")
+                        }
                     }
                 } catch (_: Throwable) {}
             }
@@ -1168,6 +1207,19 @@ class MainActivity : Activity() {
         proRow2.addView(sceneBtn, LinearLayout.LayoutParams(0, dp(38), 1f).apply { rightMargin = dp(6) })
         proRow2.addView(orientBtn, LinearLayout.LayoutParams(0, dp(38), 1f))
         proLiveCard.addView(proRow2)
+
+        val proRow3 = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val autoFxBtn = Button(this).apply {
+            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
+            setOnClickListener { toggleAutoFx() }
+        }
+        autoFxBtnRef = autoFxBtn
+        styleSettingToggle(autoFxBtn, if (autoFxEnabled) "AUTO-FX: ON (PAUSE = DRY)" else "AUTO-FX: OFF (PAUSE = DRY)", autoFxEnabled, emeraldColor)
+        proRow3.addView(autoFxBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)))
+        proLiveCard.addView(proRow3)
 
         val aaudioBtn = Button(this).apply {
             isAllCaps = false; typeface = Typeface.DEFAULT_BOLD
@@ -3416,6 +3468,20 @@ class MainActivity : Activity() {
         }
         ctrlRow.addView(expandBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
 
+        val cueBtn = Button(this).apply {
+            text = if (autoCueEnabled) "CUE ●" else "CUE"
+            textSize = 9.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(if (autoCueEnabled) emeraldColor else accentColor)
+            background = cardBg(if (autoCueEnabled) Color.parseColor("#18322b") else slotBg, if (autoCueEnabled) emeraldColor else borderColor, 7, 1)
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+            minHeight = dp(30)
+            minimumWidth = 0
+            setOnClickListener { showAutoCueDialog() }
+        }
+        cueBtnRef = cueBtn
+        ctrlRow.addView(cueBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(5) })
+
         ytVolPill = TextView(this).apply {
             text = "VOL YT: ${engine.getEffectiveYoutubeVolumePercent()}%"
             textSize = 9.5f; typeface = Typeface.MONOSPACE; setTextColor(cyanColor); gravity = Gravity.END
@@ -4073,6 +4139,7 @@ class MainActivity : Activity() {
         prefs.putBoolean("cfg_haptic", hapticEnabled)
         prefs.putBoolean("cfg_startupSfx", startupSfxEnabled)
         prefs.putBoolean("cfg_faderLocked", faderLocked)
+        autoFxEnabled = getSharedPreferences("gladmix_prefs", Context.MODE_PRIVATE).getBoolean("cfg_autoFxEnabled", false)
         prefs.putFloat("cfg_sfxVol", sfxVolume)
         prefs.putString("lbl_vocal", vocalInputLabel)
         prefs.putString("lbl_music", musicInputLabel)
@@ -4423,6 +4490,17 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun floatArrayToJson(arr: FloatArray): org.json.JSONArray {
+        val j = org.json.JSONArray()
+        for (v in arr) j.put(v.toDouble())
+        return j
+    }
+
+    private fun jsonToFloatArray(j: org.json.JSONArray?, fallback: FloatArray): FloatArray {
+        if (j == null || j.length() != fallback.size) return fallback
+        return FloatArray(fallback.size) { i -> j.optDouble(i, fallback[i].toDouble()).toFloat() }
+    }
+
     private fun showSceneRecallDialog() {
         val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
         val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
@@ -4432,7 +4510,7 @@ class MainActivity : Activity() {
             items.add(o?.optString("name", "Scene ${i + 1}") ?: "Scene ${i + 1}")
         }
         AlertDialog.Builder(this)
-            .setTitle("SCENE RECALL")
+            .setTitle("SCENE RECALL (${arr.length()}/12)")
             .setItems(items.toTypedArray()) { _, which ->
                 if (which == 0) {
                     val et = EditText(this).apply { hint = "Misal: Pop Ballad / Dangdut Live" }
@@ -4440,13 +4518,53 @@ class MainActivity : Activity() {
                         .setTitle("Simpan Scene Baru")
                         .setView(et)
                         .setPositiveButton("Simpan") { _, _ ->
-                            val name = et.text?.toString()?.trim().orEmpty().ifBlank { "Lagu ${arr.length() + 1}" }
+                            val ch0 = engine.channels[0]
+                            val ch1 = engine.channels[1]
+                            val fx = engine.channels[2]
+                            val name = et.text?.toString()?.trim().orEmpty().ifBlank { "Scene ${arr.length() + 1}" }
                             val o = org.json.JSONObject().apply {
                                 put("name", name)
-                                put("vGain", engine.channels[0].gain.toDouble())
-                                put("vInDb", engine.channels[0].inputGainDb.toDouble())
-                                put("mGain", engine.channels[1].gain.toDouble())
-                                put("fxGain", engine.channels[2].gain.toDouble())
+                                put("vGain", ch0.gain.toDouble())
+                                put("vInDb", ch0.inputGainDb.toDouble())
+                                put("vMute", ch0.muted)
+                                put("vHpfEn", ch0.hpfEnabled)
+                                put("vHpfHz", ch0.hpfFreq.toDouble())
+                                put("vGateEn", ch0.gateEnabled)
+                                put("vCompEn", ch0.compEnabled)
+                                put("vDeEssEn", ch0.deEsserEnabled)
+                                put("vClarityEn", ch0.clarityEnabled)
+                                put("vDynEqEn", ch0.dynEqEnabled)
+                                put("vEqEn", ch0.eqEnabled)
+                                put("vEqG", floatArrayToJson(ch0.getEqGains()))
+                                put("vEqF", floatArrayToJson(ch0.getEqFreqs()))
+                                put("vEqQ", floatArrayToJson(ch0.getEqQs()))
+                                put("vRevEn", ch0.reverbEnabled)
+                                put("vRevSend", ch0.reverbSend.toDouble())
+                                put("vDlyEn", ch0.delayEnabled)
+                                put("vDlySend", ch0.echoSend.toDouble())
+                                put("vHrmEn", ch0.harmonyEnabled)
+                                put("vHrmSend", ch0.harmonySend.toDouble())
+
+                                put("mGain", ch1.gain.toDouble())
+                                put("mMute", ch1.muted)
+                                put("mEqEn", ch1.eqEnabled)
+                                put("mEqG", floatArrayToJson(ch1.getEqGains()))
+                                put("mEqF", floatArrayToJson(ch1.getEqFreqs()))
+                                put("mEqQ", floatArrayToJson(ch1.getEqQs()))
+                                put("mEqName", activeMusicEq)
+
+                                put("fxGain", fx.gain.toDouble())
+                                put("fxMute", fx.muted)
+                                put("fxRevEn", fx.reverbEnabled)
+                                put("fxRevSend", fx.reverbSend.toDouble())
+                                put("fxDlyEn", fx.delayEnabled)
+                                put("fxDlySend", fx.echoSend.toDouble())
+                                put("fxHrmEn", fx.harmonyEnabled)
+                                put("fxHrmSend", fx.harmonySend.toDouble())
+                                put("fxPpEn", fx.pingPongEnabled)
+                                put("fxChoEn", fx.chorusEnabled)
+                                put("fxWidEn", fx.widenerEnabled)
+
                                 put("mL", engine.masterGainL.toDouble())
                                 put("mR", engine.masterGainR.toDouble())
                                 put("revMix", engine.reverbMix.toDouble())
@@ -4459,16 +4577,16 @@ class MainActivity : Activity() {
                                 put("duckEn", engine.autoDuckEnabled)
                                 put("duckDb", engine.autoDuckDepthDb.toDouble())
                             }
-                            if (arr.length() >= 8) {
-                                val trimmed = org.json.JSONArray()
-                                for (k in 1 until arr.length()) trimmed.put(arr.get(k))
-                                trimmed.put(o)
-                                sp.edit().putString("scenes_json", trimmed.toString()).apply()
+                            val next = org.json.JSONArray()
+                            val startIdx = if (arr.length() >= 12) 1 else 0
+                            for (k in startIdx until arr.length()) next.put(arr.get(k))
+                            next.put(o)
+                            val ok = sp.edit().putString("scenes_json", next.toString()).commit()
+                            if (ok) {
+                                Toast.makeText(this, "Scene '$name' tersimpan! (${next.length()}/12)", Toast.LENGTH_SHORT).show()
                             } else {
-                                arr.put(o)
-                                sp.edit().putString("scenes_json", arr.toString()).apply()
+                                Toast.makeText(this, "Gagal menyimpan scene", Toast.LENGTH_SHORT).show()
                             }
-                            Toast.makeText(this, "Scene '$name' tersimpan!", Toast.LENGTH_SHORT).show()
                         }
                         .setNegativeButton("Batal", null)
                         .show()
@@ -4479,21 +4597,70 @@ class MainActivity : Activity() {
                     AlertDialog.Builder(this)
                         .setTitle("Scene: $sName")
                         .setPositiveButton("Aktifkan") { _, _ ->
-                            engine.channels[0].gain = o.optDouble("vGain", engine.channels[0].gain.toDouble()).toFloat()
-                            engine.channels[0].inputGainDb = o.optDouble("vInDb", engine.channels[0].inputGainDb.toDouble()).toFloat()
-                            engine.channels[1].gain = o.optDouble("mGain", engine.channels[1].gain.toDouble()).toFloat()
-                            engine.channels[2].gain = o.optDouble("fxGain", engine.channels[2].gain.toDouble()).toFloat()
-                            engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat()
-                            engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat()
-                            engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat()
-                            engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, 3)
-                            engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat()
+                            val ch0 = engine.channels[0]
+                            val ch1 = engine.channels[1]
+                            val fx = engine.channels[2]
+
+                            ch0.gain = o.optDouble("vGain", ch0.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            ch0.inputGainDb = o.optDouble("vInDb", ch0.inputGainDb.toDouble()).toFloat()
+                            ch0.muted = o.optBoolean("vMute", ch0.muted)
+                            ch0.hpfEnabled = o.optBoolean("vHpfEn", ch0.hpfEnabled)
+                            ch0.hpfFreq = o.optDouble("vHpfHz", ch0.hpfFreq.toDouble()).toFloat().coerceIn(40f, 220f)
+                            ch0.gateEnabled = o.optBoolean("vGateEn", ch0.gateEnabled)
+                            ch0.compEnabled = o.optBoolean("vCompEn", ch0.compEnabled)
+                            ch0.deEsserEnabled = o.optBoolean("vDeEssEn", ch0.deEsserEnabled)
+                            ch0.clarityEnabled = o.optBoolean("vClarityEn", ch0.clarityEnabled)
+                            ch0.dynEqEnabled = o.optBoolean("vDynEqEn", ch0.dynEqEnabled)
+                            ch0.eqEnabled = o.optBoolean("vEqEn", ch0.eqEnabled)
+                            ch0.setEqArrays(
+                                jsonToFloatArray(o.optJSONArray("vEqG"), ch0.getEqGains()),
+                                jsonToFloatArray(o.optJSONArray("vEqF"), ch0.getEqFreqs()),
+                                jsonToFloatArray(o.optJSONArray("vEqQ"), ch0.getEqQs())
+                            )
+                            ch0.reverbEnabled = o.optBoolean("vRevEn", ch0.reverbEnabled)
+                            ch0.reverbSend = o.optDouble("vRevSend", ch0.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                            ch0.delayEnabled = o.optBoolean("vDlyEn", ch0.delayEnabled)
+                            ch0.echoSend = o.optDouble("vDlySend", ch0.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                            ch0.harmonyEnabled = o.optBoolean("vHrmEn", ch0.harmonyEnabled)
+                            ch0.harmonySend = o.optDouble("vHrmSend", ch0.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+
+                            ch1.gain = o.optDouble("mGain", ch1.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            ch1.muted = o.optBoolean("mMute", ch1.muted)
+                            ch1.eqEnabled = o.optBoolean("mEqEn", ch1.eqEnabled)
+                            ch1.setEqArrays(
+                                jsonToFloatArray(o.optJSONArray("mEqG"), ch1.getEqGains()),
+                                jsonToFloatArray(o.optJSONArray("mEqF"), ch1.getEqFreqs()),
+                                jsonToFloatArray(o.optJSONArray("mEqQ"), ch1.getEqQs())
+                            )
+                            activeMusicEq = o.optString("mEqName", activeMusicEq)
+
+                            fx.gain = o.optDouble("fxGain", fx.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            fx.muted = o.optBoolean("fxMute", fx.muted)
+                            fx.reverbEnabled = o.optBoolean("fxRevEn", fx.reverbEnabled)
+                            fx.reverbSend = o.optDouble("fxRevSend", fx.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                            fx.delayEnabled = o.optBoolean("fxDlyEn", fx.delayEnabled)
+                            fx.echoSend = o.optDouble("fxDlySend", fx.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                            fx.harmonyEnabled = o.optBoolean("fxHrmEn", fx.harmonyEnabled)
+                            fx.harmonySend = o.optDouble("fxHrmSend", fx.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+                            fx.pingPongEnabled = o.optBoolean("fxPpEn", fx.pingPongEnabled)
+                            fx.chorusEnabled = o.optBoolean("fxChoEn", fx.chorusEnabled)
+                            fx.widenerEnabled = o.optBoolean("fxWidEn", fx.widenerEnabled)
+
+                            engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                            engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                            engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, VocalReverb.MODE_LABELS.lastIndex)
+                            engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat().coerceIn(0f, 1f)
                             engine.echoDelayMs = o.optInt("dlyMs", engine.echoDelayMs).coerceIn(60, 600)
-                            engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat()
+                            engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat().coerceIn(0f, 1f)
                             engine.harmonyMode = o.optInt("hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
                             engine.harmonyKeyRoot = o.optInt("hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
                             engine.autoDuckEnabled = o.optBoolean("duckEn", engine.autoDuckEnabled)
                             engine.autoDuckDepthDb = o.optDouble("duckDb", engine.autoDuckDepthDb.toDouble()).toFloat().coerceIn(3f, 9f)
+
+                            applyMusicSystemEq(ch1)
+                            buildMusicEqRow()
+                            pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
                             saveMixerState(false)
                             refreshAll()
                             Toast.makeText(this, "Scene '$sName' aktif!", Toast.LENGTH_SHORT).show()
@@ -4501,7 +4668,7 @@ class MainActivity : Activity() {
                         .setNegativeButton("Hapus") { _, _ ->
                             val next = org.json.JSONArray()
                             for (k in 0 until arr.length()) if (k != idx) next.put(arr.get(k))
-                            sp.edit().putString("scenes_json", next.toString()).apply()
+                            sp.edit().putString("scenes_json", next.toString()).commit()
                             Toast.makeText(this, "Scene '$sName' dihapus", Toast.LENGTH_SHORT).show()
                         }
                         .setNeutralButton("Batal", null)
@@ -4510,6 +4677,500 @@ class MainActivity : Activity() {
             }
             .setNegativeButton("Tutup", null)
             .show()
+    }
+
+    private fun formatCueTime(sec: Double): String {
+        val total = sec.toInt().coerceAtLeast(0)
+        val m = total / 60
+        val s = total % 60
+        return String.format("%02d:%02d", m, s)
+    }
+
+    private fun extractYtVideoKey(url: String): String {
+        val vMatch = Regex("[?&]v=([a-zA-Z0-9_-]{6,})").find(url)
+        if (vMatch != null) return "yt_${vMatch.groupValues[1]}"
+        val shortMatch = Regex("youtu\.be/([a-zA-Z0-9_-]{6,})").find(url)
+        if (shortMatch != null) return "yt_${shortMatch.groupValues[1]}"
+        return "global"
+    }
+
+    private fun loadCuesForKey(key: String): org.json.JSONArray {
+        val sp = getSharedPreferences("gladmix_cues", Context.MODE_PRIVATE)
+        val raw = sp.getString("cues_$key", "[]") ?: "[]"
+        return try { org.json.JSONArray(raw) } catch (_: Throwable) { org.json.JSONArray() }
+    }
+
+    private fun saveCuesForKey(key: String, arr: org.json.JSONArray) {
+        // Keep cues sorted ascending by timeSec
+        val list = mutableListOf<org.json.JSONObject>()
+        for (i in 0 until arr.length()) arr.optJSONObject(i)?.let { list.add(it) }
+        list.sortBy { it.optInt("sec", 0) }
+        val sorted = org.json.JSONArray()
+        for (o in list) sorted.put(o)
+        getSharedPreferences("gladmix_cues", Context.MODE_PRIVATE)
+            .edit()
+            .putString("cues_$key", sorted.toString())
+            .commit()
+    }
+
+    private fun updateCueButtonUi() {
+        cueBtnRef?.apply {
+            text = if (autoCueEnabled) "CUE ●" else "CUE"
+            setTextColor(if (autoCueEnabled) emeraldColor else accentColor)
+            background = cardBg(if (autoCueEnabled) Color.parseColor("#18322b") else slotBg, if (autoCueEnabled) emeraldColor else borderColor, 7, 1)
+        }
+    }
+
+    private fun applyQuickCuePreset(presetId: String) {
+        val ch0 = engine.channels[0]
+        val fx = engine.channels[2]
+        when (presetId) {
+            "dry" -> {
+                ch0.reverbEnabled = false; fx.reverbEnabled = false
+                ch0.delayEnabled = false; fx.delayEnabled = false
+                ch0.harmonyEnabled = false; fx.harmonyEnabled = false
+            }
+            "crystal_air" -> {
+                engine.reverbMode = 3 // CRYSTAL AIR
+                engine.reverbMix = 0.42f
+                ch0.reverbEnabled = true; fx.reverbEnabled = true
+                if (fx.reverbSend < 0.25f) fx.reverbSend = 0.55f
+                ch0.delayEnabled = false; fx.delayEnabled = false
+                ch0.harmonyEnabled = false; fx.harmonyEnabled = false
+            }
+            "rev_hrm" -> {
+                engine.reverbMode = 3 // CRYSTAL AIR
+                engine.reverbMix = 0.46f
+                engine.harmonyMix = 0.40f
+                ch0.reverbEnabled = true; fx.reverbEnabled = true
+                ch0.harmonyEnabled = true; fx.harmonyEnabled = true
+                if (fx.reverbSend < 0.25f) fx.reverbSend = 0.58f
+                if (fx.harmonySend < 0.25f) fx.harmonySend = 0.62f
+            }
+            "delay_wide" -> {
+                engine.echoDelayMs = 340
+                engine.echoMix = 0.36f
+                ch0.delayEnabled = true; fx.delayEnabled = true
+                if (fx.echoSend < 0.25f) fx.echoSend = 0.52f
+                ch0.reverbEnabled = true; fx.reverbEnabled = true
+            }
+            "hall_live" -> {
+                engine.reverbMode = 1 // HALL
+                engine.reverbMix = 0.50f
+                ch0.reverbEnabled = true; fx.reverbEnabled = true
+                if (fx.reverbSend < 0.3f) fx.reverbSend = 0.65f
+                ch0.delayEnabled = true; fx.delayEnabled = true
+                engine.echoMix = 0.24f
+            }
+        }
+        saveMixerState(false)
+        refreshAll()
+    }
+
+    private fun applyCueTarget(cueObj: org.json.JSONObject) {
+        val type = cueObj.optString("type", "quick")
+        val targetId = cueObj.optString("targetId", "dry")
+        if (type == "scene") {
+            val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
+            val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                if (o.optString("name") == targetId) {
+                    val ch0 = engine.channels[0]
+                    val ch1 = engine.channels[1]
+                    val fx = engine.channels[2]
+                    ch0.gain = o.optDouble("vGain", ch0.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                    ch0.inputGainDb = o.optDouble("vInDb", ch0.inputGainDb.toDouble()).toFloat()
+                    ch0.muted = o.optBoolean("vMute", ch0.muted)
+                    ch0.hpfEnabled = o.optBoolean("vHpfEn", ch0.hpfEnabled)
+                    ch0.hpfFreq = o.optDouble("vHpfHz", ch0.hpfFreq.toDouble()).toFloat().coerceIn(40f, 220f)
+                    ch0.gateEnabled = o.optBoolean("vGateEn", ch0.gateEnabled)
+                    ch0.compEnabled = o.optBoolean("vCompEn", ch0.compEnabled)
+                    ch0.deEsserEnabled = o.optBoolean("vDeEssEn", ch0.deEsserEnabled)
+                    ch0.clarityEnabled = o.optBoolean("vClarityEn", ch0.clarityEnabled)
+                    ch0.dynEqEnabled = o.optBoolean("vDynEqEn", ch0.dynEqEnabled)
+                    ch0.eqEnabled = o.optBoolean("vEqEn", ch0.eqEnabled)
+                    ch0.setEqArrays(
+                        jsonToFloatArray(o.optJSONArray("vEqG"), ch0.getEqGains()),
+                        jsonToFloatArray(o.optJSONArray("vEqF"), ch0.getEqFreqs()),
+                        jsonToFloatArray(o.optJSONArray("vEqQ"), ch0.getEqQs())
+                    )
+                    ch0.reverbEnabled = o.optBoolean("vRevEn", ch0.reverbEnabled)
+                    ch0.reverbSend = o.optDouble("vRevSend", ch0.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    ch0.delayEnabled = o.optBoolean("vDlyEn", ch0.delayEnabled)
+                    ch0.echoSend = o.optDouble("vDlySend", ch0.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    ch0.harmonyEnabled = o.optBoolean("vHrmEn", ch0.harmonyEnabled)
+                    ch0.harmonySend = o.optDouble("vHrmSend", ch0.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    ch1.gain = o.optDouble("mGain", ch1.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                    ch1.muted = o.optBoolean("mMute", ch1.muted)
+                    ch1.eqEnabled = o.optBoolean("mEqEn", ch1.eqEnabled)
+                    ch1.setEqArrays(
+                        jsonToFloatArray(o.optJSONArray("mEqG"), ch1.getEqGains()),
+                        jsonToFloatArray(o.optJSONArray("mEqF"), ch1.getEqFreqs()),
+                        jsonToFloatArray(o.optJSONArray("mEqQ"), ch1.getEqQs())
+                    )
+                    fx.gain = o.optDouble("fxGain", fx.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                    fx.muted = o.optBoolean("fxMute", fx.muted)
+                    fx.reverbEnabled = o.optBoolean("fxRevEn", fx.reverbEnabled)
+                    fx.reverbSend = o.optDouble("fxRevSend", fx.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    fx.delayEnabled = o.optBoolean("fxDlyEn", fx.delayEnabled)
+                    fx.echoSend = o.optDouble("fxDlySend", fx.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    fx.harmonyEnabled = o.optBoolean("fxHrmEn", fx.harmonyEnabled)
+                    fx.harmonySend = o.optDouble("fxHrmSend", fx.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+                    fx.pingPongEnabled = o.optBoolean("fxPpEn", fx.pingPongEnabled)
+                    fx.chorusEnabled = o.optBoolean("fxChoEn", fx.chorusEnabled)
+                    fx.widenerEnabled = o.optBoolean("fxWidEn", fx.widenerEnabled)
+                    engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                    engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                    engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                    engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, VocalReverb.MODE_LABELS.lastIndex)
+                    engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                    engine.echoDelayMs = o.optInt("dlyMs", engine.echoDelayMs).coerceIn(60, 600)
+                    engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                    engine.harmonyMode = o.optInt("hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
+                    engine.harmonyKeyRoot = o.optInt("hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
+                    engine.autoDuckEnabled = o.optBoolean("duckEn", engine.autoDuckEnabled)
+                    engine.autoDuckDepthDb = o.optDouble("duckDb", engine.autoDuckDepthDb.toDouble()).toFloat().coerceIn(3f, 9f)
+                    applyMusicSystemEq(ch1)
+                    buildMusicEqRow()
+                    pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
+                    saveMixerState(false)
+                    refreshAll()
+                    return
+                }
+            }
+        }
+        applyQuickCuePreset(targetId)
+    }
+
+    private fun checkAndFireAutoCue(currentSec: Double) {
+        if (!autoCueEnabled || !ytVideoPlaying) return
+        // Reset firing tracker when user seeks backward
+        if (lastCueCheckSec >= 0.0 && currentSec + 1.5 < lastCueCheckSec) {
+            lastFiredCueSec = -1
+            lastFiredCueKey = ""
+        }
+        lastCueCheckSec = currentSec
+        val cues = loadCuesForKey(ytVideoKey)
+        if (cues.length() == 0) return
+
+        var activeCue: org.json.JSONObject? = null
+        var activeSec = -1
+        for (i in 0 until cues.length()) {
+            val o = cues.optJSONObject(i) ?: continue
+            val s = o.optInt("sec", 0)
+            if (currentSec.toInt() >= s && s >= activeSec) {
+                activeSec = s
+                activeCue = o
+            }
+        }
+        if (activeCue != null && (activeSec != lastFiredCueSec || ytVideoKey != lastFiredCueKey)) {
+            lastFiredCueSec = activeSec
+            lastFiredCueKey = ytVideoKey
+            applyCueTarget(activeCue)
+            val lbl = activeCue.optString("label", "Cue")
+            cueRefreshListFn?.invoke()
+            Toast.makeText(this, "CUE ${formatCueTime(activeSec.toDouble())} → $lbl", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun showCueEffectPicker(onPicked: (type: String, targetId: String, label: String) -> Unit) {
+        val options = mutableListOf<Triple<String, String, String>>(
+            Triple("quick", "dry", "Kering / Mic Only"),
+            Triple("quick", "crystal_air", "CRYSTAL AIR (Reverb Terang)"),
+            Triple("quick", "rev_hrm", "CRYSTAL AIR + Harmony"),
+            Triple("quick", "delay_wide", "Delay Lebar + Reverb"),
+            Triple("quick", "hall_live", "Hall Live Stage")
+        )
+        val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
+        val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val sName = o.optString("name", "Scene ${i + 1}")
+            options.add(Triple("scene", sName, "Scene: $sName"))
+        }
+        val labels = options.map { it.third }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pilih Efek / Scene")
+            .setItems(labels) { _, which ->
+                val p = options[which]
+                onPicked(p.first, p.second, p.third)
+            }
+            .setNegativeButton("Batal", null)
+            .show()
+    }
+
+    private fun showAutoCueDialog() {
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setCanceledOnTouchOutside(true)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(Color.parseColor("#141923"), borderColor, 14, 1)
+            setPadding(dp(12), dp(10), dp(12), dp(12))
+        }
+
+        // Header row: title + live timer + ON/OFF switch + close
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(8))
+        }
+        val titleTv = TextView(this).apply {
+            text = "AUTO-CUE TIMELINE"
+            textSize = 11.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+        }
+        val timerTv = TextView(this).apply {
+            text = "${formatCueTime(ytCurrentTimeSec)} / ${formatCueTime(ytDurationSec)}"
+            textSize = 10f
+            typeface = Typeface.MONOSPACE
+            setTextColor(amberColor)
+            background = cardBg(Color.parseColor("#241e14"), amberColor, 8, 1)
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+        }
+        cueTimerTvRef = timerTv
+        val toggleBtn = makePillBtn(if (autoCueEnabled) "ON" else "OFF", autoCueEnabled, if (autoCueEnabled) emeraldColor else mutedText) {
+            autoCueEnabled = !autoCueEnabled
+            updateCueButtonUi()
+            lastFiredCueSec = -1
+            dialog.dismiss()
+            showAutoCueDialog()
+        }.apply {
+            textSize = 8.5f
+            setPadding(dp(10), dp(2), dp(10), dp(2))
+        }
+        val closeTv = TextView(this).apply {
+            text = "✕"
+            textSize = 14f
+            setTextColor(mutedText)
+            setPadding(dp(8), dp(2), dp(4), dp(2))
+            setOnClickListener { dialog.dismiss() }
+        }
+        hdr.addView(titleTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        hdr.addView(timerTv, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { rightMargin = dp(6) })
+        hdr.addView(toggleBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)).apply { rightMargin = dp(4) })
+        hdr.addView(closeTv)
+        root.addView(hdr)
+
+        // Key indicator (per-video YouTube)
+        val keyInfo = TextView(this).apply {
+            text = if (ytVideoKey == "global") "Mode: Global (buka video lagu agar tersimpan per lagu)" else "Tersimpan khusus untuk video ini ($ytVideoKey)"
+            textSize = 8.5f
+            setTextColor(mutedText)
+            setPadding(0, 0, 0, dp(6))
+        }
+        root.addView(keyInfo)
+
+        // Scrollable cue list
+        val listScroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false }
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        listScroll.addView(listCol)
+        root.addView(listScroll, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(165)).apply { bottomMargin = dp(8) })
+
+        fun rebuildList() {
+            listCol.removeAllViews()
+            val arr = loadCuesForKey(ytVideoKey)
+            if (arr.length() == 0) {
+                val empty = TextView(this).apply {
+                    text = "Belum ada cue. Putar lagu lalu ketuk + Tangkap Detik."
+                    textSize = 9.5f
+                    setTextColor(mutedText)
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(28), dp(8), dp(28))
+                }
+                listCol.addView(empty)
+                return
+            }
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val sec = o.optInt("sec", 0)
+                val lbl = o.optString("label", "Efek")
+                val isActive = (sec == lastFiredCueSec && autoCueEnabled)
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg(if (isActive) Color.parseColor("#18322b") else slotBg, if (isActive) emeraldColor else borderColor, 8, 1)
+                    setPadding(dp(10), dp(7), dp(8), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(5) }
+                }
+                val timeTv = TextView(this).apply {
+                    text = formatCueTime(sec.toDouble())
+                    textSize = 10.5f
+                    typeface = Typeface.MONOSPACE
+                    setTextColor(if (isActive) emeraldColor else cyanColor)
+                    setPadding(0, 0, dp(10), 0)
+                }
+                val nameTv = TextView(this).apply {
+                    text = if (isActive) "$lbl  • AKTIF" else lbl
+                    textSize = 10f
+                    typeface = Typeface.DEFAULT_BOLD
+                    setTextColor(if (isActive) textColor else textColor)
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                    setOnClickListener {
+                        showCueEffectPicker { t, tid, newLbl ->
+                            o.put("type", t); o.put("targetId", tid); o.put("label", newLbl)
+                            saveCuesForKey(ytVideoKey, arr)
+                            rebuildList()
+                        }
+                    }
+                }
+                val minusBtn = makePillBtn("-1", false, mutedText) {
+                    o.put("sec", (sec - 1).coerceAtLeast(0))
+                    saveCuesForKey(ytVideoKey, arr)
+                    rebuildList()
+                }.apply { textSize = 8f; setPadding(dp(6), dp(1), dp(6), dp(1)) }
+                val plusBtn = makePillBtn("+1", false, mutedText) {
+                    o.put("sec", sec + 1)
+                    saveCuesForKey(ytVideoKey, arr)
+                    rebuildList()
+                }.apply { textSize = 8f; setPadding(dp(6), dp(1), dp(6), dp(1)) }
+                val delBtn = makePillBtn("×", false, redColor) {
+                    val next = org.json.JSONArray()
+                    for (k in 0 until arr.length()) if (k != i) next.put(arr.get(k))
+                    saveCuesForKey(ytVideoKey, next)
+                    rebuildList()
+                }.apply { textSize = 9f; setPadding(dp(7), dp(1), dp(7), dp(1)) }
+                row.addView(timeTv)
+                row.addView(nameTv, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(4) })
+                row.addView(minusBtn, LinearLayout.LayoutParams(dp(34), dp(25)).apply { rightMargin = dp(3) })
+                row.addView(plusBtn, LinearLayout.LayoutParams(dp(34), dp(25)).apply { rightMargin = dp(3) })
+                row.addView(delBtn, LinearLayout.LayoutParams(dp(30), dp(25)))
+                listCol.addView(row)
+            }
+        }
+        cueRefreshListFn = { rebuildList() }
+        rebuildList()
+
+        // Bottom actions: + Tangkap Detik (mm:ss) | Reset
+        val actions = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val captureBtn = makePillBtn("+ Tangkap Detik (${formatCueTime(ytCurrentTimeSec)})", true, cyanColor) {
+            val capturedSec = ytCurrentTimeSec.toInt().coerceAtLeast(0)
+            showCueEffectPicker { t, tid, lbl ->
+                val arr = loadCuesForKey(ytVideoKey)
+                val obj = org.json.JSONObject().apply {
+                    put("sec", capturedSec)
+                    put("type", t)
+                    put("targetId", tid)
+                    put("label", lbl)
+                }
+                arr.put(obj)
+                saveCuesForKey(ytVideoKey, arr)
+                rebuildList()
+                Toast.makeText(this, "Cue ${formatCueTime(capturedSec.toDouble())} → $lbl disimpan!", Toast.LENGTH_SHORT).show()
+            }
+        }.apply { textSize = 9.5f }
+        cueCaptureBtnRef = captureBtn
+        val resetBtn = makePillBtn("Reset", false, mutedText) {
+            saveCuesForKey(ytVideoKey, org.json.JSONArray())
+            lastFiredCueSec = -1
+            rebuildList()
+            Toast.makeText(this, "Semua cue video ini dihapus", Toast.LENGTH_SHORT).show()
+        }.apply { textSize = 9f }
+        actions.addView(captureBtn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(6) })
+        actions.addView(resetBtn, LinearLayout.LayoutParams(dp(68), dp(36)))
+        root.addView(actions)
+
+        dialog.setContentView(root)
+        dialog.setOnDismissListener {
+            cueTimerTvRef = null
+            cueCaptureBtnRef = null
+            cueRefreshListFn = null
+        }
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setGravity(Gravity.BOTTOM)
+            setDimAmount(0.0f) // Keep YouTube video bright, visible, and playing above!
+            setLayout(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
+    }
+
+    private fun updateAutoFxButtonUi() {
+        autoFxBtnRef?.let { btn ->
+            val lbl = if (autoFxEnabled) {
+                if (autoFxMutedByPause) "AUTO-FX: DRY (PAUSED)" else "AUTO-FX: ON (PAUSE = DRY)"
+            } else {
+                "AUTO-FX: OFF (PAUSE = DRY)"
+            }
+            styleSettingToggle(btn, lbl, autoFxEnabled, if (autoFxMutedByPause && autoFxEnabled) amberColor else emeraldColor)
+        }
+    }
+
+    private fun restoreAutoFxSnapshot(showToast: Boolean) {
+        if (!autoFxMutedByPause) return
+        val ch0 = engine.channels[0]
+        val fx = engine.channels[2]
+        ch0.reverbEnabled = autoFxSnap[0]
+        fx.reverbEnabled = autoFxSnap[1]
+        ch0.delayEnabled = autoFxSnap[2]
+        fx.delayEnabled = autoFxSnap[3]
+        ch0.harmonyEnabled = autoFxSnap[4]
+        fx.harmonyEnabled = autoFxSnap[5]
+        fx.pingPongEnabled = autoFxSnap[6]
+        autoFxMutedByPause = false
+        updateAutoFxButtonUi()
+        buildFxTab()
+        if (showToast) Toast.makeText(this, "AUTO-FX: Efek vokal aktif kembali", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun toggleAutoFx() {
+        autoFxEnabled = !autoFxEnabled
+        getSharedPreferences("gladmix_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean("cfg_autoFxEnabled", autoFxEnabled)
+            .apply()
+        if (!autoFxEnabled && autoFxMutedByPause) {
+            restoreAutoFxSnapshot(showToast = false)
+        } else if (autoFxEnabled) {
+            lastYtPlayingTrueMs = if (ytVideoPlaying) System.currentTimeMillis() else 0L
+        }
+        updateAutoFxButtonUi()
+        val msg = if (autoFxEnabled) "AUTO-FX aktif: Reverb/Delay/Harmony otomatis mati saat pause" else "AUTO-FX dimatikan"
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateAutoFxState(isPlaying: Boolean) {
+        val now = System.currentTimeMillis()
+        if (isPlaying) {
+            lastYtPlayingTrueMs = now
+            if (autoFxEnabled && autoFxMutedByPause) {
+                restoreAutoFxSnapshot(showToast = true)
+            }
+            return
+        }
+        if (!autoFxEnabled || autoFxMutedByPause) return
+        // Wait 1.2s debounce so brief YouTube buffering never flickers vocal effects
+        if (now - lastYtPlayingTrueMs < 1200L) return
+
+        val ch0 = engine.channels[0]
+        val fx = engine.channels[2]
+        val anyOn = ch0.reverbEnabled || fx.reverbEnabled ||
+            ch0.delayEnabled || fx.delayEnabled ||
+            ch0.harmonyEnabled || fx.harmonyEnabled ||
+            fx.pingPongEnabled
+        if (!anyOn) return
+
+        autoFxSnap[0] = ch0.reverbEnabled
+        autoFxSnap[1] = fx.reverbEnabled
+        autoFxSnap[2] = ch0.delayEnabled
+        autoFxSnap[3] = fx.delayEnabled
+        autoFxSnap[4] = ch0.harmonyEnabled
+        autoFxSnap[5] = fx.harmonyEnabled
+        autoFxSnap[6] = fx.pingPongEnabled
+
+        ch0.reverbEnabled = false; fx.reverbEnabled = false
+        ch0.delayEnabled = false; fx.delayEnabled = false
+        ch0.harmonyEnabled = false; fx.harmonyEnabled = false
+        fx.pingPongEnabled = false
+
+        autoFxMutedByPause = true
+        updateAutoFxButtonUi()
+        buildFxTab()
+        Toast.makeText(this, "AUTO-FX: Vokal kering (musik berhenti)", Toast.LENGTH_SHORT).show()
     }
 
     private fun showExitDialog() {
