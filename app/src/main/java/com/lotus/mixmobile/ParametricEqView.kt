@@ -86,7 +86,7 @@ class ParametricEqView(
         color = Color.rgb(218, 228, 240)
         textSize = 20f
         textAlign = Paint.Align.CENTER
-        typeface = Typeface.DEFAULT_BOLD
+        typeface = android.graphics.Typeface.DEFAULT_BOLD
     }
     private val nodeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#08121c"); textSize = 17f; isFakeBoldText = true; textAlign = Paint.Align.CENTER
