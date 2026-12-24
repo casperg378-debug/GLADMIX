@@ -113,6 +113,8 @@ class MainActivity : Activity() {
     private var ytVideoPlaying: Boolean = false
     private var localMusicPlaying: Boolean = false
     private var lastYtPollMs: Long = 0L
+    private val realFftBands = FloatArray(7)
+    private var musicFftActive: Boolean = false
     private var sfxVolume: Float = 0.90f
     private lateinit var presetListContainer: LinearLayout
     private lateinit var deviceSummary: TextView
@@ -187,7 +189,8 @@ class MainActivity : Activity() {
         try {
             val viz = Visualizer(0)
             val range = Visualizer.getCaptureSizeRange()
-            viz.captureSize = range[0].coerceAtLeast(128)
+            val targetSize = 512.coerceIn(range[0], range[1])
+            viz.captureSize = targetSize
             viz.setDataCaptureListener(object : Visualizer.OnDataCaptureListener {
                 override fun onWaveFormDataCapture(v: Visualizer?, waveform: ByteArray?, samplingRate: Int) {
                     if (waveform == null || waveform.isEmpty()) return
@@ -203,8 +206,45 @@ class MainActivity : Activity() {
                     rawMusicPeak = (rms * 1.9f + peak * 0.45f).coerceIn(0f, 1.0f)
                     if (rawMusicPeak > 0.01f) musicVizActive = true
                 }
-                override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {}
-            }, Visualizer.getMaxCaptureRate() / 2, true, false)
+                override fun onFftDataCapture(v: Visualizer?, fft: ByteArray?, samplingRate: Int) {
+                    if (fft == null || fft.size < 16) return
+                    // samplingRate from Android Visualizer is in milliHertz
+                    val srHz = if (samplingRate > 100000) samplingRate / 1000.0 else 48000.0
+                    val numBins = fft.size / 2
+                    val binHz = srHz / fft.size.toDouble()
+                    val edges = doubleArrayOf(20.0, 85.0, 200.0, 450.0, 1200.0, 3000.0, 6500.0, 16000.0)
+                    val sums = DoubleArray(7)
+                    val counts = IntArray(7)
+                    for (k in 1 until numBins) {
+                        val re = fft[2 * k].toDouble()
+                        val im = fft[2 * k + 1].toDouble()
+                        val mag = kotlin.math.hypot(re, im)
+                        val freq = k * binHz
+                        var b = -1
+                        for (j in 0..6) {
+                            if (freq >= edges[j] && freq < edges[j + 1]) { b = j; break }
+                        }
+                        if (b >= 0) {
+                            sums[b] += mag
+                            counts[b]++
+                        }
+                    }
+                    var anyEnergy = false
+                    for (j in 0..6) {
+                        val avg = if (counts[j] > 0) (sums[j] / counts[j]) else 0.0
+                        // Log-scaled boost so highs (AIR/PRES) respond visibly alongside bass (SUB/LOW)
+                        val bandBoost = 1.0 + j * 0.28
+                        val norm = (kotlin.math.ln(1.0 + avg * 0.14 * bandBoost) / 2.85).toFloat().coerceIn(0f, 1f)
+                        if (norm > 0.02f) anyEnergy = true
+                        realFftBands[j] = if (norm > realFftBands[j]) {
+                            realFftBands[j] * 0.30f + norm * 0.70f
+                        } else {
+                            realFftBands[j] * 0.78f + norm * 0.22f
+                        }
+                    }
+                    if (anyEnergy) musicFftActive = true
+                }
+            }, Visualizer.getMaxCaptureRate() / 2, true, true)
             viz.enabled = true
             musicVisualizer = viz
         } catch (_: Throwable) {
@@ -221,6 +261,8 @@ class MainActivity : Activity() {
         musicVisualizer = null
         musicVizActive = false
         rawMusicPeak = 0f
+        musicFftActive = false
+        realFftBands.fill(0f)
     }
 
     private fun ensureMusicEqFx(): Equalizer? {
@@ -453,19 +495,24 @@ class MainActivity : Activity() {
                     val isActuallyPlaying = (ytVideoPlaying || localMusicPlaying) && ytActive && ch1Audible
                     val srcLevels = engine.rtaLevels
                     val n = srcLevels.size
-                    if (isActuallyPlaying && smoothMusicLevel > 0.015f) {
-                        val tNow = nowMsPoll / 135.0
-                        val reactive = FloatArray(n) { i ->
-                            val rtaReal = if (engine.isRunning) srcLevels[i] else 0f
-                            val tilt = (1.0 - (i.toDouble() / n.coerceAtLeast(1)) * 0.42).toFloat()
-                            val wave = (0.58 + 0.42 * kotlin.math.sin(tNow + i * 0.58) * kotlin.math.cos(tNow * 0.45 - i * 0.31)).toFloat()
-                            val fromMusic = (smoothMusicLevel * tilt * wave * 1.15f).coerceIn(0f, 1f)
-                            maxOf(rtaReal, fromMusic)
+                    if (isActuallyPlaying && musicFftActive) {
+                        val combined = FloatArray(n) { i ->
+                            val realBin = if (i < realFftBands.size) realFftBands[i] else 0f
+                            val engBin = if (engine.isRunning) srcLevels[i] else 0f
+                            maxOf(realBin, engBin)
                         }
-                        mEq.setRtaLevels(reactive)
+                        mEq.setRtaLevels(combined)
+                    } else if (isActuallyPlaying && smoothMusicLevel > 0.015f) {
+                        // ROM without FFT permission fallback: proportional to real music RMS
+                        val scaled = FloatArray(n) { i ->
+                            val tilt = (1.0f - (i * 0.08f)).coerceAtLeast(0.45f)
+                            (smoothMusicLevel * tilt).coerceIn(0f, 1f)
+                        }
+                        mEq.setRtaLevels(scaled)
                     } else if (engine.isRunning && !isActuallyPlaying) {
                         mEq.setRtaLevels(srcLevels)
                     } else {
+                        realFftBands.fill(0f)
                         mEq.setRtaLevels(FloatArray(n))
                     }
                 }
@@ -962,7 +1009,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.1", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.2", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -3139,9 +3186,15 @@ class MainActivity : Activity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun buildYoutubeTab(): View {
         // Use full-height vertical LinearLayout so YouTube fills all remaining screen space
-        val ytScroll = ScrollView(this).apply {
+        val ytScroll = object : ScrollView(this) {
+            override fun requestChildRectangleOnScreen(child: View, rectangle: android.graphics.Rect, immediate: Boolean): Boolean {
+                // Prevent automatic jump down toward EQ card while typing in YouTube search bar
+                return false
+            }
+        }.apply {
             isFillViewport = true
             isVerticalScrollBarEnabled = false
+            descendantFocusability = android.view.ViewGroup.FOCUS_BEFORE_DESCENDANTS
         }
         val col = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -3174,8 +3227,34 @@ class MainActivity : Activity() {
         ytInput = EditText(this).apply {
             hint = "Paste URL or search backing track..."
             setHintTextColor(mutedText); setTextColor(textColor); textSize = 11.5f; isSingleLine = true
+            inputType = android.text.InputType.TYPE_CLASS_TEXT
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
             background = cardBg(slotBg, borderColor, 8, 1); setPadding(dp(10), dp(6), dp(10), dp(6))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) }
+            setOnEditorActionListener { _, actionId, event ->
+                val isSearchOrEnter = actionId == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH ||
+                    actionId == android.view.inputmethod.EditorInfo.IME_ACTION_GO ||
+                    actionId == android.view.inputmethod.EditorInfo.IME_ACTION_DONE ||
+                    (event != null && event.keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_DOWN)
+                if (isSearchOrEnter) {
+                    loadYoutubeFromInput()
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
+                    ytScroll.post { ytScroll.scrollTo(0, 0) }
+                    true
+                } else false
+            }
+            setOnKeyListener { _, keyCode, event ->
+                if (keyCode == android.view.KeyEvent.KEYCODE_ENTER && event.action == android.view.KeyEvent.ACTION_UP) {
+                    loadYoutubeFromInput()
+                    val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+                    imm?.hideSoftInputFromWindow(windowToken, 0)
+                    clearFocus()
+                    ytScroll.post { ytScroll.scrollTo(0, 0) }
+                    true
+                } else false
+            }
         }
         inputRow.addView(ytInput)
         inputRow.addView(makePillBtn("LOAD", true) { loadYoutubeFromInput() }, LinearLayout.LayoutParams(dp(60), dp(34)))
@@ -3352,6 +3431,7 @@ class MainActivity : Activity() {
                     eqCard.visibility = View.GONE
                     headerTv.visibility = View.GONE
                     inputRow.visibility = if (ytInput.hasFocus()) View.VISIBLE else View.GONE
+                    ytScroll.post { ytScroll.scrollTo(0, 0) }
                 } else {
                     eqCard.visibility = if (ytExpanded) View.GONE else View.VISIBLE
                     headerTv.visibility = if (ytExpanded) View.GONE else View.VISIBLE
