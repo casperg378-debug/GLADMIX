@@ -445,14 +445,16 @@ class VocalHarmony(sampleRate: Int) {
  */
 class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
     companion object {
-        val MODE_LABELS = arrayOf("ROOM", "HALL", "PLATE", "BRIGHT ROOM")
-        val MODE_SHORT = arrayOf("ROOM", "HALL", "PLATE", "BRIGHT")
+        val MODE_LABELS = arrayOf("ROOM", "HALL", "PLATE", "CRYSTAL AIR")
+        val MODE_SHORT = arrayOf("ROOM", "HALL", "PLATE", "AIR")
     }
     private val scale = sampleRate / 44100.0f
     private val preDelayBuf = FloatArray((sampleRate * 0.085f).toInt().coerceAtLeast(512))
     private var preIdx = 0
-    private val tailHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 180f, 0.707f) }
-    private val tailAir = BiquadFilter().apply { setHighShelf(sampleRate.toFloat(), 5200f, 0.0f, 0.707f) }
+    private val tailHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 260f, 0.707f) }
+    private val tailAir = BiquadFilter().apply { setHighShelf(sampleRate.toFloat(), 4600f, 3.2f, 0.707f) }
+    private val tailSparkle = BiquadFilter().apply { setPeaking(sampleRate.toFloat(), 8800f, 1.8f, 0.9f) }
+    private val preSizzleHp = BiquadFilter().apply { setHighPass(sampleRate.toFloat(), 4200f, 0.707f) }
     private var lastMode = 0
 
     private class Comb(size: Int) {
@@ -512,6 +514,8 @@ class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
         preIdx = 0
         tailHp.reset()
         tailAir.reset()
+        tailSparkle.reset()
+        preSizzleHp.reset()
         combs.forEach { it.clear() }
         allPasses.forEach { it.clear() }
     }
@@ -521,30 +525,34 @@ class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
         if (m != lastMode) {
             lastMode = m
             when (m) {
-                0 -> { // ROOM — natural warm studio room
-                    tailHp.setHighPass(sampleRate.toFloat(), 180f, 0.707f)
-                    tailAir.setHighShelf(sampleRate.toFloat(), 5200f, 0.0f, 0.707f)
+                0 -> { // ROOM — crisp airy studio room (krenyes halus)
+                    tailHp.setHighPass(sampleRate.toFloat(), 260f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 4600f, 3.2f, 0.707f)
+                    tailSparkle.setPeaking(sampleRate.toFloat(), 8800f, 1.8f, 0.9f)
                 }
-                1 -> { // HALL — big lush concert hall tail
-                    tailHp.setHighPass(sampleRate.toFloat(), 150f, 0.707f)
-                    tailAir.setHighShelf(sampleRate.toFloat(), 6000f, -1.6f, 0.707f)
-                }
-                2 -> { // PLATE — dense silky studio plate
+                1 -> { // HALL — wide sparkling concert hall
                     tailHp.setHighPass(sampleRate.toFloat(), 240f, 0.707f)
-                    tailAir.setHighShelf(sampleRate.toFloat(), 5500f, 2.8f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 5000f, 2.8f, 0.707f)
+                    tailSparkle.setPeaking(sampleRate.toFloat(), 9200f, 1.6f, 0.85f)
                 }
-                else -> { // BRIGHT ROOM — airy bright vocal room
-                    tailHp.setHighPass(sampleRate.toFloat(), 220f, 0.707f)
-                    tailAir.setHighShelf(sampleRate.toFloat(), 4800f, 4.5f, 0.707f)
+                2 -> { // PLATE — silky bright studio plate
+                    tailHp.setHighPass(sampleRate.toFloat(), 300f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 4600f, 5.5f, 0.707f)
+                    tailSparkle.setPeaking(sampleRate.toFloat(), 9000f, 2.6f, 0.9f)
+                }
+                else -> { // CRYSTAL AIR — bright crystalline shimmer ("krenyes-krenyes")
+                    tailHp.setHighPass(sampleRate.toFloat(), 320f, 0.707f)
+                    tailAir.setHighShelf(sampleRate.toFloat(), 4400f, 7.2f, 0.65f)
+                    tailSparkle.setPeaking(sampleRate.toFloat(), 8600f, 3.6f, 0.85f)
                 }
             }
         }
 
         val preDelayMs = when (m) {
             0 -> 18f
-            1 -> 48f
-            2 -> 8f
-            else -> 24f
+            1 -> 44f
+            2 -> 12f
+            else -> 28f
         }
         val preDelaySamples = (sampleRate * (preDelayMs / 1000f)).toInt().coerceIn(1, preDelayBuf.size - 1)
         var rd = preIdx - preDelaySamples
@@ -561,10 +569,10 @@ class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
             else -> (0.60f + rs * 0.26f).coerceIn(0.48f, 0.88f)
         }
         val damp = when (m) {
-            0 -> (0.44f - rs * 0.12f).coerceIn(0.24f, 0.50f)
-            1 -> (0.36f - rs * 0.10f).coerceIn(0.18f, 0.44f)
-            2 -> (0.26f - rs * 0.08f).coerceIn(0.12f, 0.34f)
-            else -> (0.18f - rs * 0.06f).coerceIn(0.08f, 0.26f)
+            0 -> (0.26f - rs * 0.10f).coerceIn(0.12f, 0.30f)
+            1 -> (0.22f - rs * 0.08f).coerceIn(0.10f, 0.26f)
+            2 -> (0.14f - rs * 0.06f).coerceIn(0.06f, 0.18f)
+            else -> (0.09f - rs * 0.05f).coerceIn(0.03f, 0.12f)
         }
         val inputGain = when (m) {
             1 -> 0.13f
@@ -578,11 +586,21 @@ class VocalReverb(private val sampleRate: Int, stereoSpreadSamples: Int = 0) {
             acc += comb.process(scaledIn, feedback, damp)
         }
         var out = acc
-        val apCoeff = if (m == 2) 0.58f else 0.50f
+        val apCoeff = when (m) {
+            2 -> 0.62f
+            3 -> 0.64f
+            else -> 0.56f
+        }
         for (ap in allPasses) {
             out = ap.process(out, apCoeff)
         }
-        return softLimitSample(tailAir.process(tailHp.process(out)))
+        val hpOut = tailHp.process(out)
+        val airOut = tailSparkle.process(tailAir.process(hpOut))
+        // Subtle Crystal-bright high-air harmonic sheen ("krenyes-krenyes")
+        val sheenAmt = if (m == 3) 0.28f else if (m == 2) 0.18f else 0.10f
+        val hi = preSizzleHp.process(airOut)
+        val sheen = tanh((hi * 2.2f).toDouble()).toFloat() * sheenAmt
+        return softLimitSample(airOut + sheen)
     }
 }
 
