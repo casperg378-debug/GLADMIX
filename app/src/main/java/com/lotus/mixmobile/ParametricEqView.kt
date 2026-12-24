@@ -78,6 +78,16 @@ class ParametricEqView(
     private val nodeRingPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.WHITE; style = Paint.Style.STROKE; strokeWidth = 2.4f
     }
+    private val nodeNameBgPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.FILL
+        color = Color.argb(210, 17, 23, 33)
+    }
+    private val nodeNameTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(218, 228, 240)
+        textSize = 20f
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT_BOLD
+    }
     private val nodeTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         color = Color.parseColor("#08121c"); textSize = 17f; isFakeBoldText = true; textAlign = Paint.Align.CENTER
     }
@@ -355,6 +365,19 @@ class ParametricEqView(
             canvas.drawCircle(nx, ny, r, nodeFillPaint)
             canvas.drawCircle(nx, ny, r, nodeRingPaint)
             canvas.drawText("${i + 1}", nx, ny + 6f, nodeTextPaint)
+            // Crisp band name badge (SUB, LOW, L-MID, MID, U-MID, PRES, AIR)
+            val bName = bandNames.getOrElse(i) { "" }
+            if (bName.isNotEmpty()) {
+                val tw = nodeNameTextPaint.measureText(bName)
+                val pw = tw + 14f
+                val ph = 24f
+                val placeBelow = (ny - r - ph - 8f < padT + 20f)
+                val by = if (placeBelow) ny + r + 8f else ny - r - ph - 8f
+                val bx = (nx - pw * 0.5f).coerceIn(padL + 2f, w - padR - pw - 2f)
+                canvas.drawRoundRect(bx, by, bx + pw, by + ph, 7f, 7f, nodeNameBgPaint)
+                nodeNameTextPaint.color = if (isHi) col else Color.rgb(214, 224, 236)
+                canvas.drawText(bName, bx + pw * 0.5f, by + 17f, nodeNameTextPaint)
+            }
         }
     }
 
