@@ -4689,7 +4689,7 @@ class MainActivity : Activity() {
     private fun extractYtVideoKey(url: String): String {
         val vMatch = Regex("[?&]v=([a-zA-Z0-9_-]{6,})").find(url)
         if (vMatch != null) return "yt_${vMatch.groupValues[1]}"
-        val shortMatch = Regex("youtu\.be/([a-zA-Z0-9_-]{6,})").find(url)
+        val shortMatch = Regex("youtu\\.be/([a-zA-Z0-9_-]{6,})").find(url)
         if (shortMatch != null) return "yt_${shortMatch.groupValues[1]}"
         return "global"
     }
