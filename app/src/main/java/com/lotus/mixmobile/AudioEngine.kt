@@ -470,7 +470,7 @@ class AudioEngine(private val context: Context) {
                         }
                     }
 
-                    val hrmScaleFactor = hrmMix * fxGain * fxBus.harmonySend * 0.90f * faderGain0
+                    val hrmScaleFactor = hrmMix * fxGain * fxBus.harmonySend * 1.35f * faderGain0
 
                     for (i in 0 until count) {
                         var dryPre = if (useNativeVocal) vocalNativeBuf[i] else inSamples[i] / 32768f
