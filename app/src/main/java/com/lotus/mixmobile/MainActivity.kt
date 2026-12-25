@@ -185,6 +185,7 @@ class MainActivity : Activity() {
     private var localMusicTitleTv: TextView? = null
     private var localPlayBtn: Button? = null
     private var engineBadgeTv: TextView? = null
+    private var licenseStatusTv: TextView? = null
     private var fallbackPhase = 0f
     private var vocalInputLabel = "MIC IN"
     private var vocalInputSub = "MIC / USB IN"
@@ -749,6 +750,7 @@ class MainActivity : Activity() {
         presetManager = PresetManager(this)
         setContentView(buildRoot())
         loadMixerState()
+        LicenseManager.touchTrial(this)
         buildMixerStrips()
         buildFxTab()
         buildMusicEqRow()
@@ -1199,7 +1201,7 @@ class MainActivity : Activity() {
                 LinearLayout.LayoutParams.WRAP_CONTENT
             ).apply { topMargin = dp(10) }
         }
-        proLiveCard.addView(makePanelTitle("LIVE TOOLS • v2.1.6", cyanColor))
+        proLiveCard.addView(makePanelTitle("LIVE TOOLS", cyanColor))
 
         val proRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
         val recBtn = Button(this).apply {
@@ -1496,6 +1498,34 @@ class MainActivity : Activity() {
                 }
             }
         })
+        val licenseCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 11, 1)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply { topMargin = dp(10) }
+        }
+        licenseCard.addView(makePanelTitle("LISENSI & AKTIVASI", amberColor))
+        val licTv = TextView(this).apply {
+            textSize = 11f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(0, dp(2), 0, dp(4))
+        }
+        licenseStatusTv = licTv
+        licenseCard.addView(licTv)
+        licenseCard.addView(TextView(this).apply {
+            text = "ID Perangkat: ${LicenseManager.getDeviceId(this@MainActivity)}"
+            textSize = 10.5f
+            setTextColor(mutedText)
+            setPadding(0, 0, 0, dp(8))
+        })
+        licenseCard.addView(makePillBtn("AKTIVASI / LIHAT KODE", true, accentColor) {
+            showLicenseDialog()
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(36)))
+        updateLicenseCardUi()
+        pCol.addView(licenseCard)
         pCol.addView(aboutCard)
         pScroll.addView(pCol)
         tabPreset = pScroll
@@ -1838,161 +1868,162 @@ class MainActivity : Activity() {
             return
         }
         if (lower.contains("dyn")) {
-            // Fall through to dedicated Dynamic EQ sliders below
+            // Fall through to dedicated Dynamic EQ studio dialog below
         } else if (lower.contains("eq")) {
             showVisualEqDialog(safeIdx, slotKey, currentName)
             return
         }
 
-        val box = LinearLayout(this).apply {
+        val pluginAccent = when {
+            lower.contains("reverb") -> emeraldColor
+            lower.contains("comp") || lower.contains("gate") || lower.contains("delay") || lower.contains("echo") -> amberColor
+            lower.contains("ping") || lower.contains("chorus") || lower.contains("widen") || lower.contains("harm") -> indigoColor
+            else -> cyanColor
+        }
+
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setCanceledOnTouchOutside(true)
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(18), dp(10), dp(18), dp(6))
+            background = cardBg(surfaceColor, borderColor, 16, 1)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        // A/B Compare quick toggle (instant dry/wet check without closing dialog)
-        var abActive = isOn
-        val abBtn = Button(this).apply {
-            isAllCaps = false; typeface = Typeface.DEFAULT_BOLD; textSize = 10.5f
-            setOnClickListener {
-                toggleAction()
-                abActive = !abActive
-                text = if (abActive) "A/B • B (ACTIVE)" else "A/B • A (BYPASS)"
-                setTextColor(if (abActive) Color.WHITE else amberColor)
-                background = cardBg(
-                    if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
-                    if (abActive) emeraldColor else amberColor,
-                    8, 1
-                )
-                buildMixerStrips()
-            }
+
+        // Studio header: Title + ON/BYPASS pill + X close
+        var activeState = isOn
+        val header = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
         }
-        abBtn.text = if (abActive) "A/B • B (ACTIVE)" else "A/B • A (BYPASS)"
-        abBtn.setTextColor(if (abActive) Color.WHITE else amberColor)
-        abBtn.background = cardBg(
-            if (abActive) Color.parseColor("#0f3a2e") else Color.parseColor("#2a1f10"),
-            if (abActive) emeraldColor else amberColor,
-            8, 1
-        )
-        box.addView(abBtn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply { bottomMargin = dp(6) })
-        fun addSliderRow(label: String, minV: Int, maxV: Int, curV: Int, fmt: (Int) -> String, onChange: (Int) -> Unit) {
-            val rowTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(2)) }
-            val lbl = TextView(this).apply { text = label; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-            val valTv = TextView(this).apply { text = fmt(curV); textSize = 11.5f; typeface = Typeface.MONOSPACE; setTextColor(accentColor) }
-            rowTop.addView(lbl); rowTop.addView(valTv); box.addView(rowTop)
-            val sb = android.widget.SeekBar(this).apply {
-                max = (maxV - minV).coerceAtLeast(1)
-                progress = (curV - minV).coerceIn(0, max)
-                setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                    override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
-                        val v = minV + p; valTv.text = fmt(v); onChange(v)
+        header.addView(TextView(this).apply {
+            text = currentName.uppercase()
+            textSize = 14.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setTextColor(textColor)
+            letterSpacing = 0.04f
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        lateinit var footerBypassBtn: TextView
+        val onTogglePill = TextView(this).apply {
+            textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+        fun syncActiveUi() {
+            onTogglePill.text = if (activeState) "ON" else "BYPASS"
+            onTogglePill.setTextColor(if (activeState) Color.parseColor("#08131d") else mutedText)
+            onTogglePill.background = cardBg(if (activeState) pluginAccent else slotBg, if (activeState) pluginAccent else borderColor, 14, 1)
+            footerBypassBtn.text = if (activeState) "BYPASS" else "ENABLE"
+            footerBypassBtn.setTextColor(if (activeState) mutedText else emeraldColor)
+            footerBypassBtn.background = cardBg(slotBg, if (activeState) borderColor else emeraldColor, 9, 1)
+        }
+        val doToggle: () -> Unit = {
+            toggleAction()
+            activeState = !activeState
+            syncActiveUi()
+            buildMixerStrips()
+        }
+        onTogglePill.setOnClickListener { doToggle() }
+        header.addView(onTogglePill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)).apply { rightMargin = dp(8) })
+        header.addView(TextView(this).apply {
+            text = "×"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText); gravity = Gravity.CENTER
+            setPadding(dp(8), 0, dp(4), 0)
+            setOnClickListener { buildMixerStrips(); dialog.dismiss() }
+        })
+        root.addView(header)
+
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        var grHandler: android.os.Handler? = null
+        var grRunnable: Runnable? = null
+
+        fun makeGraphCard(heightDp: Int, drawFn: (android.graphics.Canvas, Int, Int) -> Unit): View =
+            object : View(this@MainActivity) {
+                override fun onDraw(canvas: android.graphics.Canvas) {
+                    super.onDraw(canvas)
+                    val w = width; val h = height
+                    if (w <= 0 || h <= 0) return
+                    val bgP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.parseColor("#0b0f16")
                     }
-                    override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
-                    override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
-                })
+                    canvas.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), dp(10).toFloat(), dp(10).toFloat(), bgP)
+                    val bdrP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(1).toFloat(); color = borderColor
+                    }
+                    canvas.drawRoundRect(1f, 1f, w - 1f, h - 1f, dp(10).toFloat(), dp(10).toFloat(), bdrP)
+                    val gP = android.graphics.Paint().apply {
+                        strokeWidth = 1f; color = Color.parseColor("#182130")
+                    }
+                    for (i in 1..3) {
+                        val yy = h * i / 4f
+                        canvas.drawLine(dp(8).toFloat(), yy, w - dp(8).toFloat(), yy, gP)
+                    }
+                    for (i in 1..3) {
+                        val xx = w * i / 4f
+                        canvas.drawLine(xx, dp(8).toFloat(), xx, h - dp(8).toFloat(), gP)
+                    }
+                    drawFn(canvas, w, h)
+                }
+            }.apply {
+                layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(heightDp)).apply { bottomMargin = dp(10) }
             }
-            box.addView(sb)
+
+        fun addKnobRow(knobs: List<RotaryKnobView>, knobSizeDp: Int = 78) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+                setPadding(0, dp(4), 0, dp(6))
+            }
+            knobs.forEach { k ->
+                row.addView(k, LinearLayout.LayoutParams(0, dp(knobSizeDp), 1f))
+            }
+            body.addView(row)
         }
 
         when {
-            lower.contains("gate") -> {
-                addSliderRow("Threshold", 0, 50, (ch.gateThreshold * 1000f).roundToInt(), { "$it" }) { ch.gateThreshold = it / 1000f }
-            }
-            lower.contains("hpf") || lower.contains("cut") -> {
-                val tv = TextView(this).apply { text = "Frekuensi Low Cut (High-Pass Filter)"; textSize = 11f; setTextColor(mutedText); setPadding(0, dp(4), 0, dp(6)) }
-                box.addView(tv)
-                val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                listOf(60, 85, 110, 140).forEach { freq ->
-                    fRow.addView(makePillBtn("${freq}Hz", ch.hpfFreq.roundToInt() == freq, accentColor) {
-                        ch.hpfFreq = freq.toFloat()
-                        ch.hpfEnabled = true
-                        engine.syncFilters(safeIdx)
-                        buildMixerStrips()
-                    }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(4) })
-                }
-                box.addView(fRow)
-            }
-            lower.contains("de-ess") || lower.contains("deess") -> {
-                addSliderRow("Sibilance Reduction", 0, 100, (ch.deEsserAmount * 100f).roundToInt(), { "$it%" }) { ch.deEsserAmount = it / 100f }
-            }
-            lower.contains("clarity") || lower.contains("air") -> {
-                addSliderRow("Clarity / Air Exciter", 0, 100, (ch.clarityAmount * 100f).roundToInt(), { "$it%" }) { ch.clarityAmount = it / 100f }
-            }
-            lower.contains("comp") -> {
-                addSliderRow("Threshold", -36, 0, ch.compThresholdDb.roundToInt(), { "$it dB" }) { ch.compThresholdDb = it.toFloat() }
-                addSliderRow("Ratio", 10, 80, (ch.compRatio * 10f).roundToInt(), { String.format("%.1f:1", it / 10f) }) { ch.compRatio = it / 10f }
-                addSliderRow("Makeup Gain", 0, 12, ch.compMakeupDb.roundToInt(), { "+$it dB" }) { ch.compMakeupDb = it.toFloat() }
-            }
-            lower.contains("dyn") -> {
-                box.addView(TextView(this).apply {
-                    text = "Dynamic EQ — Potong frekuensi muddy/tajam otomatis saat vokal keras"
-                    textSize = 10.5f; setTextColor(cyanColor); setPadding(0, dp(2), 0, dp(6))
-                })
-                val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-                val targets = listOf(
-                    "MUD" to 280f, "BOX" to 500f, "NASAL" to 1200f, "HARSH" to 3500f, "SIB" to 6200f
-                )
-                val targetBtns = ArrayList<TextView>()
-                var freqSeekRef: android.widget.SeekBar? = null
-                var freqValRef: TextView? = null
-                fun updateDynTargetUi() {
-                    targets.forEachIndexed { i, (_, fHz) ->
-                        val active = kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f
-                        targetBtns[i].background = cardBg(if (active) Color.parseColor("#113148") else Color.parseColor("#101822"), if (active) cyanColor else borderColor, 8, 1)
-                        targetBtns[i].setTextColor(if (active) Color.WHITE else mutedText)
+            lower.contains("reverb") -> {
+                lateinit var graphView: View
+                graphView = makeGraphCard(108) { canvas, w, h ->
+                    val pad = dp(12).toFloat()
+                    val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val decayMul = when (engine.reverbMode) { 0 -> 2.8f; 1 -> 1.45f; 2 -> 2.0f; else -> 1.75f }
+                    val sizeFactor = (0.35f + engine.reverbRoomSize * 0.95f)
+                    val mixAmp = (0.18f + engine.reverbMix * 0.80f).coerceIn(0.15f, 0.98f)
+                    val path = android.graphics.Path()
+                    val fillPath = android.graphics.Path()
+                    path.moveTo(pad, h - pad)
+                    fillPath.moveTo(pad, h - pad)
+                    val steps = 48
+                    for (i in 0..steps) {
+                        val t = i.toFloat() / steps
+                        val attack = (t / 0.08f).coerceAtMost(1f)
+                        val env = attack * kotlin.math.exp(-t * decayMul / sizeFactor) * mixAmp
+                        val ripple = 1f + 0.07f * kotlin.math.sin(t * 22f)
+                        val x = pad + t * gw
+                        val y = (h - pad) - (env * ripple).coerceIn(0f, 0.95f) * gh
+                        path.lineTo(x, y); fillPath.lineTo(x, y)
                     }
-                }
-                targets.forEachIndexed { idx, (lbl, fHz) ->
-                    val btn = makePillBtn(lbl, kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f, cyanColor) {
-                        ch.dynEqFreqHz = fHz
-                        ch.dynEqEnabled = true
-                        freqSeekRef?.progress = (fHz.roundToInt() - 120).coerceIn(0, 6380)
-                        freqValRef?.text = "${fHz.roundToInt()} Hz"
-                        updateDynTargetUi()
-                    }
-                    targetBtns.add(btn)
-                    presetRow.addView(btn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < targets.lastIndex) rightMargin = dp(3) })
-                }
-                box.addView(presetRow)
-                // Frequency slider with direct reference so target pills update it in-place
-                val fTop = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, dp(2)) }
-                val fLbl = TextView(this).apply { text = "Frekuensi Target"; textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor); layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f) }
-                val fValTv = TextView(this).apply { text = "${ch.dynEqFreqHz.roundToInt()} Hz"; textSize = 11.5f; typeface = Typeface.MONOSPACE; setTextColor(accentColor) }
-                freqValRef = fValTv
-                fTop.addView(fLbl); fTop.addView(fValTv); box.addView(fTop)
-                val fSb = android.widget.SeekBar(this).apply {
-                    max = 6380
-                    progress = (ch.dynEqFreqHz.roundToInt() - 120).coerceIn(0, 6380)
-                    setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
-                        override fun onProgressChanged(s: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
-                            val v = 120 + p
-                            fValTv.text = "$v Hz"
-                            if (fromUser) {
-                                ch.dynEqFreqHz = v.toFloat()
-                                updateDynTargetUi()
-                            }
-                        }
-                        override fun onStartTrackingTouch(s: android.widget.SeekBar?) {}
-                        override fun onStopTrackingTouch(s: android.widget.SeekBar?) {}
+                    fillPath.lineTo(pad + gw, h - pad); fillPath.close()
+                    canvas.drawPath(fillPath, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        color = Color.argb(60, Color.red(emeraldColor), Color.green(emeraldColor), Color.blue(emeraldColor))
+                    })
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = emeraldColor
                     })
                 }
-                freqSeekRef = fSb
-                box.addView(fSb)
-                addSliderRow("Threshold", -40, 0, ch.dynEqThresholdDb.roundToInt(), { "$it dB" }) { ch.dynEqThresholdDb = it.toFloat() }
-                addSliderRow("Max Dynamic Cut", 1, 14, ch.dynEqMaxCutDb.roundToInt(), { "-$it dB" }) { ch.dynEqMaxCutDb = it.toFloat() }
-                addSliderRow("Q / Lebar Band", 7, 40, (ch.dynEqQ * 10f).roundToInt(), { String.format("%.1f", it / 10f) }) { ch.dynEqQ = it / 10f }
-            }
-            lower.contains("reverb") -> {
-                box.addView(TextView(this).apply {
-                    text = "Pilih Karakter Ruang Reverb"
-                    textSize = 11f; typeface = Typeface.DEFAULT_BOLD; setTextColor(emeraldColor); setPadding(0, dp(2), 0, dp(6))
-                })
-                val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+                body.addView(graphView)
+
+                val modeRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(8)) }
                 val modeBtns = ArrayList<TextView>()
                 fun updateRevModeUi() {
                     VocalReverb.MODE_LABELS.forEachIndexed { i, _ ->
                         val active = engine.reverbMode == i
-                        modeBtns[i].background = cardBg(if (active) Color.parseColor("#0f3a2e") else Color.parseColor("#101822"), if (active) emeraldColor else borderColor, 8, 1)
+                        modeBtns[i].background = cardBg(if (active) Color.parseColor("#0f3a2e") else slotBg, if (active) emeraldColor else borderColor, 8, 1)
                         modeBtns[i].setTextColor(if (active) Color.WHITE else mutedText)
                     }
+                    graphView.invalidate()
                 }
                 VocalReverb.MODE_LABELS.forEachIndexed { idx, label ->
                     val btn = makePillBtn(label, engine.reverbMode == idx, emeraldColor) {
@@ -2001,34 +2032,351 @@ class MainActivity : Activity() {
                         updateRevModeUi()
                         refreshAll()
                     }
-                    btn.textSize = 9.5f
+                    btn.textSize = 9.2f
                     modeBtns.add(btn)
                     modeRow.addView(btn, LinearLayout.LayoutParams(0, dp(32), 1f).apply {
-                        if (idx < VocalReverb.MODE_LABELS.lastIndex) rightMargin = dp(3)
+                        if (idx < VocalReverb.MODE_LABELS.lastIndex) rightMargin = dp(4)
                     })
                 }
-                box.addView(modeRow)
-                addSliderRow("Reverb Mix", 0, 100, (engine.reverbMix * 100f).roundToInt(), { "$it%" }) { engine.reverbMix = it / 100f }
-                addSliderRow("Room Size / Decay", 10, 100, (engine.reverbRoomSize * 100f).roundToInt(), { "$it%" }) { engine.reverbRoomSize = it / 100f }
+                body.addView(modeRow)
+
+                val kMix = RotaryKnobView(this, "MIX", 0f, 100f, engine.reverbMix * 100f, false, emeraldColor, { "${it.roundToInt()}%" }) { v, _ ->
+                    engine.reverbMix = v / 100f; graphView.invalidate()
+                }
+                val kRoom = RotaryKnobView(this, "ROOM", 10f, 100f, engine.reverbRoomSize * 100f, false, emeraldColor, { "${it.roundToInt()}%" }) { v, _ ->
+                    engine.reverbRoomSize = v / 100f; graphView.invalidate()
+                }
+                val kSend = RotaryKnobView(this, "FX SEND", 0f, 100f, fxBusStateRef().reverbSend * 100f, false, emeraldColor, { "${it.roundToInt()}%" }) { v, _ ->
+                    fxBusStateRef().reverbSend = v / 100f
+                }
+                addKnobRow(listOf(kMix, kRoom, kSend))
+            }
+            lower.contains("comp") -> {
+                val topRow = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(112)).apply { bottomMargin = dp(10) }
+                }
+                lateinit var curveView: View
+                curveView = object : View(this@MainActivity) {
+                    override fun onDraw(canvas: android.graphics.Canvas) {
+                        super.onDraw(canvas)
+                        val w = width; val h = height; val pad = dp(10).toFloat()
+                        val gw = w - pad * 2f; val gh = h - pad * 2f
+                        canvas.drawRoundRect(0f, 0f, w.toFloat(), h.toFloat(), dp(10).toFloat(), dp(10).toFloat(),
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#0b0f16") })
+                        canvas.drawRoundRect(1f, 1f, w - 1f, h - 1f, dp(10).toFloat(), dp(10).toFloat(),
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                                style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(1).toFloat(); color = borderColor
+                            })
+                        val dashP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.STROKE; strokeWidth = 2f; color = Color.parseColor("#2c384b")
+                            pathEffect = android.graphics.DashPathEffect(floatArrayOf(8f, 8f), 0f)
+                        }
+                        canvas.drawLine(pad, h - pad, w - pad, pad, dashP)
+                        val thr = ch.compThresholdDb; val ratio = ch.compRatio.coerceAtLeast(1f)
+                        val path = android.graphics.Path()
+                        val steps = 40
+                        for (i in 0..steps) {
+                            val inDb = -48f + (i.toFloat() / steps) * 48f
+                            val outDb = if (inDb <= thr) inDb else thr + (inDb - thr) / ratio
+                            val x = pad + ((inDb + 48f) / 48f) * gw
+                            val y = (h - pad) - ((outDb + 48f) / 48f).coerceIn(0f, 1f) * gh
+                            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = amberColor
+                        })
+                    }
+                }
+                topRow.addView(curveView, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1f).apply { rightMargin = dp(8) })
+
+                val grBox = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                    background = cardBg(Color.parseColor("#0b0f16"), borderColor, 10, 1)
+                    setPadding(dp(8), dp(8), dp(8), dp(6))
+                }
+                val grBarFill = View(this).apply { background = cardBg(amberColor, amberColor, 4, 0) }
+                val grTrack = android.widget.FrameLayout(this).apply {
+                    background = cardBg(Color.parseColor("#182130"), borderColor, 4, 0)
+                    addView(grBarFill, android.widget.FrameLayout.LayoutParams(dp(14), 0, Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+                }
+                val grText = TextView(this).apply {
+                    text = "0.0 dB"; textSize = 8.5f; typeface = Typeface.MONOSPACE; setTextColor(amberColor); gravity = Gravity.CENTER
+                }
+                grBox.addView(TextView(this).apply { text = "GR"; textSize = 8.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText) })
+                grBox.addView(grTrack, LinearLayout.LayoutParams(dp(16), 0, 1f).apply { topMargin = dp(4); bottomMargin = dp(4) })
+                grBox.addView(grText)
+                topRow.addView(grBox, LinearLayout.LayoutParams(dp(58), LinearLayout.LayoutParams.MATCH_PARENT))
+                body.addView(topRow)
+
+                val kThr = RotaryKnobView(this, "THRESH", -36f, 0f, ch.compThresholdDb, false, amberColor, { "${it.roundToInt()} dB" }) { v, _ ->
+                    ch.compThresholdDb = v; curveView.invalidate()
+                }
+                val kRatio = RotaryKnobView(this, "RATIO", 1.0f, 8.0f, ch.compRatio, false, amberColor, { String.format("%.1f:1", it) }) { v, _ ->
+                    ch.compRatio = v; curveView.invalidate()
+                }
+                val kMake = RotaryKnobView(this, "MAKEUP", 0f, 12f, ch.compMakeupDb, false, amberColor, { "+${it.roundToInt()} dB" }) { v, _ ->
+                    ch.compMakeupDb = v
+                }
+
+                val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(8)) }
+                listOf(Triple("SOFT", -22f, 2.2f), Triple("VOCAL", -18f, 3.5f), Triple("TIGHT", -14f, 6.0f)).forEachIndexed { i, (lbl, t, r) ->
+                    val b = makePillBtn(lbl, kotlin.math.abs(ch.compRatio - r) < 0.6f, amberColor) {
+                        ch.compThresholdDb = t; ch.compRatio = r; ch.compMakeupDb = if (i == 2) 6f else if (i == 1) 4f else 2f
+                        kThr.value = t; kRatio.value = r; kMake.value = ch.compMakeupDb
+                        curveView.invalidate()
+                    }
+                    b.textSize = 9.5f
+                    presetRow.addView(b, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (i < 2) rightMargin = dp(4) })
+                }
+                body.addView(presetRow)
+                addKnobRow(listOf(kThr, kRatio, kMake))
+
+                val h = android.os.Handler(android.os.Looper.getMainLooper())
+                val rr = object : Runnable {
+                    override fun run() {
+                        val gr = kotlin.math.abs(engine.compGainReductionDb).coerceIn(0f, 18f)
+                        grText.text = String.format("-%.1f", gr)
+                        val maxH = grTrack.height
+                        if (maxH > 0) {
+                            val lp = grBarFill.layoutParams
+                            lp.height = ((gr / 18f) * maxH).roundToInt()
+                            grBarFill.layoutParams = lp
+                        }
+                        h.postDelayed(this, 60L)
+                    }
+                }
+                grHandler = h; grRunnable = rr; h.post(rr)
             }
             lower.contains("ping") -> {
-                addSliderRow("Ping-Pong Mix", 0, 100, (engine.pingPongMix * 100f).roundToInt(), { "$it%" }) { engine.pingPongMix = it / 100f }
-                addSliderRow("Feedback", 0, 80, (engine.pingPongFeedback * 100f).roundToInt(), { "$it%" }) { engine.pingPongFeedback = it / 100f }
-                addSliderRow("Time (ms)", 60, 900, engine.pingPongDelayMs, { "$it ms" }) { engine.pingPongDelayMs = it }
-                addSliderRow("Stereo Spread", 0, 100, (engine.pingPongSpread * 100f).roundToInt(), { "$it%" }) { engine.pingPongSpread = it / 100f }
+                lateinit var gv: View
+                gv = makeGraphCard(96) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val fb = engine.pingPongFeedback.coerceIn(0.05f, 0.85f)
+                    val taps = 8
+                    val barW = dp(10).toFloat()
+                    val midY = h * 0.5f
+                    for (i in 0 until taps) {
+                        val amp = kotlin.math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.3f + engine.pingPongMix * 0.7f)
+                        val x = pad + (i.toFloat() / (taps - 1).coerceAtLeast(1)) * (gw - barW)
+                        val len = (amp * gh * 0.45f).coerceAtLeast(dp(3).toFloat())
+                        val isL = (i % 2 == 0)
+                        val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = if (isL) cyanColor else indigoColor
+                        }
+                        if (isL) canvas.drawRoundRect(x, midY - len, x + barW, midY - 2f, 4f, 4f, p)
+                        else canvas.drawRoundRect(x, midY + 2f, x + barW, midY + len, 4f, 4f, p)
+                    }
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "MIX", 0f, 100f, engine.pingPongMix * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.pingPongMix = v / 100f; gv.invalidate() },
+                    RotaryKnobView(this, "FEEDBACK", 0f, 80f, engine.pingPongFeedback * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.pingPongFeedback = v / 100f; gv.invalidate() },
+                    RotaryKnobView(this, "TIME", 60f, 900f, engine.pingPongDelayMs.toFloat(), false, indigoColor, { "${it.roundToInt()}ms" }) { v, _ -> engine.pingPongDelayMs = v.roundToInt(); gv.invalidate() },
+                    RotaryKnobView(this, "SPREAD", 0f, 100f, engine.pingPongSpread * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.pingPongSpread = v / 100f }
+                ), 72)
             }
             lower.contains("delay") || lower.contains("echo") -> {
-                addSliderRow("Delay Mix", 0, 100, (engine.echoMix * 100f).roundToInt(), { "$it%" }) { engine.echoMix = it / 100f }
-                addSliderRow("Feedback", 0, 78, (engine.echoFeedback * 100f).roundToInt(), { "$it%" }) { engine.echoFeedback = it / 100f }
-                addSliderRow("Time (ms)", 60, 600, engine.echoDelayMs, { "$it ms" }) { engine.echoDelayMs = it }
+                lateinit var gv: View
+                gv = makeGraphCard(96) { canvas, w, h ->
+                    val pad = dp(14).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val fb = engine.echoFeedback.coerceIn(0.05f, 0.85f)
+                    val taps = 7
+                    val barW = dp(12).toFloat()
+                    for (i in 0 until taps) {
+                        val amp = kotlin.math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.28f + engine.echoMix * 0.72f)
+                        val x = pad + (i.toFloat() / (taps - 1).coerceAtLeast(1)) * (gw - barW)
+                        val top = (h - pad) - amp * gh
+                        canvas.drawRoundRect(x, top, x + barW, h - pad, 4f, 4f,
+                            android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color = amberColor })
+                    }
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "MIX", 0f, 100f, engine.echoMix * 100f, false, amberColor, { "${it.roundToInt()}%" }) { v, _ -> engine.echoMix = v / 100f; gv.invalidate() },
+                    RotaryKnobView(this, "FEEDBACK", 0f, 78f, engine.echoFeedback * 100f, false, amberColor, { "${it.roundToInt()}%" }) { v, _ -> engine.echoFeedback = v / 100f; gv.invalidate() },
+                    RotaryKnobView(this, "TIME", 60f, 600f, engine.echoDelayMs.toFloat(), false, amberColor, { "${it.roundToInt()}ms" }) { v, _ -> engine.echoDelayMs = v.roundToInt(); gv.invalidate() }
+                ))
+            }
+            lower.contains("gate") -> {
+                lateinit var gv: View
+                gv = makeGraphCard(86) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val tx = pad + (ch.gateThreshold * 1000f / 50f).coerceIn(0f, 1f) * gw
+                    val path = android.graphics.Path()
+                    path.moveTo(pad, h - pad); path.lineTo(tx, h - pad); path.lineTo(tx, pad + gh * (1f - (tx - pad) / gw)); path.lineTo(w - pad, pad)
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = amberColor
+                    })
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "THRESHOLD", 0f, 50f, ch.gateThreshold * 1000f, false, amberColor, { "${it.roundToInt()}" }) { v, _ ->
+                        ch.gateThreshold = v / 1000f; gv.invalidate()
+                    }
+                ), 88)
+            }
+            lower.contains("hpf") || lower.contains("cut") -> {
+                lateinit var gv: View
+                gv = makeGraphCard(90) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val cx = pad + ((ch.hpfFreq - 40f) / 140f).coerceIn(0.1f, 0.7f) * gw
+                    val path = android.graphics.Path()
+                    path.moveTo(pad, h - pad); path.quadTo(cx * 0.85f, h - pad, cx, pad + gh * 0.25f); path.lineTo(w - pad, pad + gh * 0.25f)
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = cyanColor
+                    })
+                }
+                body.addView(gv)
+                val fRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(4), 0, dp(8)) }
+                val fBtns = ArrayList<TextView>()
+                listOf(60, 85, 110, 140).forEachIndexed { i, freq ->
+                    val btn = makePillBtn("${freq}Hz", ch.hpfFreq.roundToInt() == freq, cyanColor) {
+                        ch.hpfFreq = freq.toFloat(); ch.hpfEnabled = true; engine.syncFilters(safeIdx); buildMixerStrips()
+                        fBtns.forEachIndexed { bi, b ->
+                            val on = listOf(60, 85, 110, 140)[bi] == freq
+                            b.background = cardBg(if (on) Color.parseColor("#113148") else slotBg, if (on) cyanColor else borderColor, 8, 1)
+                            b.setTextColor(if (on) Color.WHITE else mutedText)
+                        }
+                        gv.invalidate()
+                    }
+                    fBtns.add(btn)
+                    fRow.addView(btn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { if (i < 3) rightMargin = dp(4) })
+                }
+                body.addView(fRow)
+            }
+            lower.contains("de-ess") || lower.contains("deess") -> {
+                lateinit var gv: View
+                gv = makeGraphCard(86) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val dip = ch.deEsserAmount.coerceIn(0f, 1f) * gh * 0.58f
+                    val baseY = pad + gh * 0.25f
+                    val path = android.graphics.Path()
+                    path.moveTo(pad, baseY); path.lineTo(pad + gw * 0.55f, baseY)
+                    path.quadTo(pad + gw * 0.72f, baseY + dip, pad + gw * 0.88f, baseY)
+                    path.lineTo(w - pad, baseY)
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = cyanColor
+                    })
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "SIBILANCE", 0f, 100f, ch.deEsserAmount * 100f, false, cyanColor, { "${it.roundToInt()}%" }) { v, _ ->
+                        ch.deEsserAmount = v / 100f; gv.invalidate()
+                    }
+                ), 88)
+            }
+            lower.contains("clarity") || lower.contains("air") -> {
+                lateinit var gv: View
+                gv = makeGraphCard(86) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val lift = ch.clarityAmount.coerceIn(0f, 1f) * gh * 0.50f
+                    val baseY = h - pad - gh * 0.30f
+                    val path = android.graphics.Path()
+                    path.moveTo(pad, baseY); path.lineTo(pad + gw * 0.48f, baseY)
+                    path.quadTo(pad + gw * 0.68f, baseY - lift, w - pad, baseY - lift)
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = cyanColor
+                    })
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "AIR / CLARITY", 0f, 100f, ch.clarityAmount * 100f, false, cyanColor, { "${it.roundToInt()}%" }) { v, _ ->
+                        ch.clarityAmount = v / 100f; gv.invalidate()
+                    }
+                ), 88)
+            }
+            lower.contains("dyn") -> {
+                lateinit var gv: View
+                gv = makeGraphCard(88) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val cx = pad + ((ch.dynEqFreqHz - 120f) / 6380f).coerceIn(0.08f, 0.92f) * gw
+                    val dip = (ch.dynEqMaxCutDb / 14f).coerceIn(0f, 1f) * gh * 0.58f
+                    val baseY = pad + gh * 0.25f
+                    val path = android.graphics.Path()
+                    path.moveTo(pad, baseY)
+                    path.lineTo((cx - dp(28)).coerceAtLeast(pad), baseY)
+                    path.quadTo(cx, baseY + dip, (cx + dp(28)).coerceAtMost(w - pad), baseY)
+                    path.lineTo(w - pad, baseY)
+                    canvas.drawPath(path, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                        style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = cyanColor
+                    })
+                }
+                body.addView(gv)
+                val targets = listOf("MUD" to 280f, "BOX" to 500f, "NASAL" to 1200f, "HARSH" to 3500f, "SIB" to 6200f)
+                val targetBtns = ArrayList<TextView>()
+                val kFreq = RotaryKnobView(this, "FREQ", 120f, 6500f, ch.dynEqFreqHz, false, cyanColor, { "${it.roundToInt()}Hz" }) { v, _ ->
+                    ch.dynEqFreqHz = v; gv.invalidate()
+                }
+                val presetRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, 0, 0, dp(6)) }
+                targets.forEachIndexed { idx, (lbl, fHz) ->
+                    val btn = makePillBtn(lbl, kotlin.math.abs(ch.dynEqFreqHz - fHz) < 80f, cyanColor) {
+                        ch.dynEqFreqHz = fHz; ch.dynEqEnabled = true; kFreq.value = fHz; gv.invalidate()
+                        targetBtns.forEachIndexed { i, tb ->
+                            val active = kotlin.math.abs(ch.dynEqFreqHz - targets[i].second) < 80f
+                            tb.background = cardBg(if (active) Color.parseColor("#113148") else slotBg, if (active) cyanColor else borderColor, 8, 1)
+                            tb.setTextColor(if (active) Color.WHITE else mutedText)
+                        }
+                    }
+                    btn.textSize = 9f; targetBtns.add(btn)
+                    presetRow.addView(btn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (idx < targets.lastIndex) rightMargin = dp(3) })
+                }
+                body.addView(presetRow)
+                addKnobRow(listOf(
+                    kFreq,
+                    RotaryKnobView(this, "THRESH", -40f, 0f, ch.dynEqThresholdDb, false, cyanColor, { "${it.roundToInt()}dB" }) { v, _ -> ch.dynEqThresholdDb = v },
+                    RotaryKnobView(this, "CUT", 1f, 14f, ch.dynEqMaxCutDb, false, cyanColor, { "-${it.roundToInt()}dB" }) { v, _ -> ch.dynEqMaxCutDb = v; gv.invalidate() },
+                    RotaryKnobView(this, "Q", 0.7f, 4.0f, ch.dynEqQ, false, cyanColor, { String.format("%.1f", it) }) { v, _ -> ch.dynEqQ = v }
+                ), 72)
             }
             lower.contains("chorus") -> {
-                addSliderRow("Chorus Mix", 0, 100, (engine.chorusMix * 100f).roundToInt(), { "$it%" }) { engine.chorusMix = it / 100f }
-                addSliderRow("Rate (Hz)", 2, 45, (engine.chorusRateHz * 10f).roundToInt(), { String.format("%.1f Hz", it / 10f) }) { engine.chorusRateHz = it / 10f }
-                addSliderRow("Depth", 5, 100, (engine.chorusDepth * 100f).roundToInt(), { "$it%" }) { engine.chorusDepth = it / 100f }
+                lateinit var gv: View
+                gv = makeGraphCard(86) { canvas, w, h ->
+                    val pad = dp(12).toFloat(); val gw = w - pad * 2f; val gh = h - pad * 2f
+                    val amp = (0.15f + engine.chorusDepth * 0.35f) * gh
+                    val cyc = (1.5f + engine.chorusRateHz * 0.6f)
+                    listOf(indigoColor to 0f, cyanColor to 1.3f).forEach { (col, ph) ->
+                        val p = android.graphics.Path()
+                        for (i in 0..48) {
+                            val t = i.toFloat() / 48f
+                            val x = pad + t * gw
+                            val y = h * 0.5f + kotlin.math.sin(t * cyc * 6.283f + ph) * amp
+                            if (i == 0) p.moveTo(x, y) else p.lineTo(x, y)
+                        }
+                        canvas.drawPath(p, android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = col
+                        })
+                    }
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "MIX", 0f, 100f, engine.chorusMix * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.chorusMix = v / 100f },
+                    RotaryKnobView(this, "RATE", 0.2f, 4.5f, engine.chorusRateHz, false, indigoColor, { String.format("%.1fHz", it) }) { v, _ -> engine.chorusRateHz = v; gv.invalidate() },
+                    RotaryKnobView(this, "DEPTH", 5f, 100f, engine.chorusDepth * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.chorusDepth = v / 100f; gv.invalidate() }
+                ))
             }
             lower.contains("widen") -> {
-                addSliderRow("Stereo Width", 0, 180, (engine.widenerWidth * 100f).roundToInt(), { "$it%" }) { engine.widenerWidth = it / 100f }
+                lateinit var gv: View
+                gv = makeGraphCard(90) { canvas, w, h ->
+                    val cx = w * 0.5f; val cy = h - dp(12).toFloat()
+                    val r = (h - dp(24)).toFloat()
+                    val halfAng = (15f + (engine.widenerWidth / 1.8f).coerceIn(0f, 1f) * 62f)
+                    val rect = android.graphics.RectF(cx - r, cy - r, cx + r, cy + r)
+                    canvas.drawArc(rect, 270f - halfAng, halfAng * 2f, true,
+                        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            color = Color.argb(65, Color.red(indigoColor), Color.green(indigoColor), Color.blue(indigoColor))
+                        })
+                    canvas.drawArc(rect, 270f - halfAng, halfAng * 2f, true,
+                        android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                            style = android.graphics.Paint.Style.STROKE; strokeWidth = dp(2).toFloat(); color = indigoColor
+                        })
+                }
+                body.addView(gv)
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "WIDTH", 0f, 180f, engine.widenerWidth * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ ->
+                        engine.widenerWidth = v / 100f; gv.invalidate()
+                    }
+                ), 88)
             }
             lower.contains("harm") -> {
                 val detected = engine.harmonyDetectedHz
@@ -2038,30 +2386,24 @@ class MainActivity : Activity() {
                 } else {
                     "Smart Harmony C++ Stereo • 9 Mode + Auto-Scale Diatonis"
                 }
-                box.addView(TextView(this).apply {
-                    text = noteHint
-                    textSize = 10.5f
-                    typeface = Typeface.DEFAULT_BOLD
-                    setTextColor(indigoColor)
-                    setPadding(0, dp(2), 0, dp(4))
+                body.addView(TextView(this).apply {
+                    text = noteHint; textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(indigoColor)
+                    gravity = Gravity.CENTER; background = cardBg(Color.parseColor("#0b0f16"), borderColor, 8, 1)
+                    setPadding(dp(8), dp(7), dp(8), dp(7))
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) }
                 })
-                addSliderRow("Harmony Mix", 0, 100, (engine.harmonyMix * 100f).roundToInt(), { "$it%" }) { engine.harmonyMix = it / 100f }
-                addSliderRow("Tone / Formant (Warm ↔ Bright)", 0, 100, (engine.harmonyTone * 100f).roundToInt(), {
-                    when { it < 38 -> "Warm $it%"; it > 62 -> "Bright $it%"; else -> "Natural $it%" }
-                }) { engine.harmonyTone = it / 100f }
-                addSliderRow("Stereo Spread (Lebar)", 0, 100, (engine.harmonySpread * 100f).roundToInt(), { "$it%" }) { engine.harmonySpread = it / 100f }
-                addSliderRow("Humanize (Detune & Haas)", 0, 100, (engine.harmonyHumanize * 100f).roundToInt(), { "$it%" }) { engine.harmonyHumanize = it / 100f }
+                addKnobRow(listOf(
+                    RotaryKnobView(this, "MIX", 0f, 100f, engine.harmonyMix * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.harmonyMix = v / 100f },
+                    RotaryKnobView(this, "TONE", 0f, 100f, engine.harmonyTone * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.harmonyTone = v / 100f },
+                    RotaryKnobView(this, "SPREAD", 0f, 100f, engine.harmonySpread * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.harmonySpread = v / 100f },
+                    RotaryKnobView(this, "HUMAN", 0f, 100f, engine.harmonyHumanize * 100f, false, indigoColor, { "${it.roundToInt()}%" }) { v, _ -> engine.harmonyHumanize = v / 100f }
+                ), 74)
 
-                box.addView(TextView(this).apply {
-                    text = "MODE HARMONY"
-                    textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
-                    setPadding(0, dp(8), 0, dp(4))
-                })
                 val modeDescTv = TextView(this).apply {
                     text = VocalHarmony.MODE_DESCRIPTIONS.getOrElse(engine.harmonyMode) { "" }
-                    textSize = 10f; setTextColor(cyanColor); setPadding(0, 0, 0, dp(4))
+                    textSize = 9.5f; setTextColor(cyanColor); setPadding(0, dp(2), 0, dp(4))
                 }
-                box.addView(modeDescTv)
+                body.addView(modeDescTv)
                 val modeButtons = mutableListOf<Button>()
                 val refreshModeButtons = {
                     modeButtons.forEachIndexed { idx, btn ->
@@ -2076,81 +2418,89 @@ class MainActivity : Activity() {
                     chunk.forEach { mLbl ->
                         val mIdx = VocalHarmony.MODE_LABELS.indexOf(mLbl)
                         val btn = makePillBtn(mLbl, engine.harmonyMode == mIdx, indigoColor) {
-                            engine.harmonyMode = mIdx
-                            refreshModeButtons()
-                            buildFxTab()
-                            buildMixerStrips()
+                            engine.harmonyMode = mIdx; refreshModeButtons(); buildFxTab(); buildMixerStrips()
                         }
-                        btn.textSize = 9.5f
-                        modeButtons.add(btn)
-                        mRow.addView(btn, LinearLayout.LayoutParams(0, dp(32), 1f).apply { rightMargin = dp(3) })
+                        btn.textSize = 9.2f; modeButtons.add(btn)
+                        mRow.addView(btn, LinearLayout.LayoutParams(0, dp(31), 1f).apply { rightMargin = dp(3) })
                     }
-                    box.addView(mRow)
+                    body.addView(mRow)
                 }
 
-                box.addView(TextView(this).apply {
-                    text = "KUNCI NADA / AUTO-HARMONY DIATONIS"
-                    textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
-                    setPadding(0, dp(8), 0, dp(4))
+                body.addView(TextView(this).apply {
+                    text = "KUNCI NADA (AUTO-HARMONY)"
+                    textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+                    setPadding(0, dp(6), 0, dp(4))
                 })
                 val keyScroll = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
                 val keyRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
                 val keyButtons = mutableListOf<Button>()
                 val refreshKeyButtons = {
                     keyButtons.forEachIndexed { idx, btn ->
-                        val keyVal = idx - 1
-                        val active = (engine.harmonyKeyRoot == keyVal)
+                        val active = (engine.harmonyKeyRoot == idx - 1)
                         btn.setTextColor(if (active) Color.parseColor("#0a1724") else textColor)
                         btn.background = cardBg(if (active) emeraldColor else slotBg, if (active) emeraldColor else borderColor, 6, 1)
                     }
                 }
                 VocalHarmony.KEY_LABELS.forEachIndexed { idx, kLbl ->
-                    val keyVal = idx - 1 // -1=OFF, 0..11=C..B
-                    val btn = makePillBtn(kLbl, engine.harmonyKeyRoot == keyVal, emeraldColor) {
-                        engine.harmonyKeyRoot = keyVal
-                        refreshKeyButtons()
-                        buildFxTab()
+                    val btn = makePillBtn(kLbl, engine.harmonyKeyRoot == idx - 1, emeraldColor) {
+                        engine.harmonyKeyRoot = idx - 1; refreshKeyButtons(); buildFxTab()
                     }
-                    btn.textSize = 9.5f
-                    btn.setPadding(dp(10), dp(4), dp(10), dp(4))
-                    keyButtons.add(btn)
-                    keyRow.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)).apply { rightMargin = dp(4) })
+                    btn.textSize = 9.2f; btn.setPadding(dp(10), dp(4), dp(10), dp(4)); keyButtons.add(btn)
+                    keyRow.addView(btn, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(29)).apply { rightMargin = dp(4) })
                 }
-                keyScroll.addView(keyRow)
-                box.addView(keyScroll)
+                keyScroll.addView(keyRow); body.addView(keyScroll)
 
                 val scRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(5), 0, 0) }
                 val scBtns = mutableListOf<Button>()
-                val refreshScaleBtns = {
-                    scBtns.forEachIndexed { sIdx, btn ->
-                        val active = (engine.harmonyScaleType == sIdx)
-                        btn.setTextColor(if (active) Color.parseColor("#0a1724") else textColor)
-                        btn.background = cardBg(if (active) cyanColor else slotBg, if (active) cyanColor else borderColor, 6, 1)
-                    }
-                }
-                listOf("MAJOR (Ceria)", "MINOR (Melankolis)").forEachIndexed { sIdx, sLbl ->
+                listOf("MAJOR", "MINOR").forEachIndexed { sIdx, sLbl ->
                     val btn = makePillBtn(sLbl, engine.harmonyScaleType == sIdx, cyanColor) {
                         engine.harmonyScaleType = sIdx
-                        refreshScaleBtns()
+                        scBtns.forEachIndexed { i, b ->
+                            val a = (engine.harmonyScaleType == i)
+                            b.setTextColor(if (a) Color.parseColor("#0a1724") else textColor)
+                            b.background = cardBg(if (a) cyanColor else slotBg, if (a) cyanColor else borderColor, 6, 1)
+                        }
                         buildFxTab()
                     }
-                    btn.textSize = 9.5f
-                    scBtns.add(btn)
-                    scRow.addView(btn, LinearLayout.LayoutParams(0, dp(30), 1f).apply { if (sIdx == 0) rightMargin = dp(4) })
+                    btn.textSize = 9.5f; scBtns.add(btn)
+                    scRow.addView(btn, LinearLayout.LayoutParams(0, dp(29), 1f).apply { if (sIdx == 0) rightMargin = dp(4) })
                 }
-                box.addView(scRow)
+                body.addView(scRow)
             }
         }
 
-        AlertDialog.Builder(this)
-            .setTitle("PLUGIN • $currentName (${if (isOn) "ON" else "BYPASS"})")
-            .setView(ScrollView(this).apply { addView(box) })
-            .setPositiveButton("Done") { _, _ -> buildMixerStrips() }
-            .setNegativeButton(if (isOn) "Bypass" else "Enable") { _, _ ->
-                toggleAction(); buildMixerStrips()
-            }
-            .setNeutralButton("Replace / Clear") { _, _ -> openPluginPicker(safeIdx, slotKey) }
-            .show()
+        root.addView(ScrollView(this).apply { addView(body) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+
+        val footer = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(10), 0, 0)
+        }
+        footer.addView(makePillBtn("GANTI", false, mutedText) {
+            dialog.dismiss(); openPluginPicker(safeIdx, slotKey)
+        }, LinearLayout.LayoutParams(0, dp(36), 0.9f).apply { rightMargin = dp(6) })
+
+        footerBypassBtn = makePillBtn(if (activeState) "BYPASS" else "ENABLE", false, mutedText) {
+            doToggle()
+        }
+        footer.addView(footerBypassBtn, LinearLayout.LayoutParams(0, dp(36), 1f).apply { rightMargin = dp(6) })
+
+        footer.addView(makePillBtn("DONE", true, pluginAccent) {
+            buildMixerStrips(); dialog.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(36), 1.25f))
+        root.addView(footer)
+
+        syncActiveUi()
+
+        dialog.setOnDismissListener {
+            grRunnable?.let { grHandler?.removeCallbacks(it) }
+        }
+        dialog.setContentView(root)
+        dialog.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        dialog.show()
     }
 
     private fun showExtraPluginDialog(eIdx: Int, pIdx: Int) {
@@ -2333,17 +2683,47 @@ class MainActivity : Activity() {
         }
         root.addView(presetRow)
 
-        AlertDialog.Builder(this)
-            .setTitle("Graphic EQ 7-Band • ${ch.name}")
-            .setView(root)
-            .setPositiveButton("Done") { _, _ -> refreshAll() }
-            .setNeutralButton("Parametric EQ") { _, _ -> showVisualEqDialog(safeIdx) }
-            .setNegativeButton("Reset 0 dB") { _, _ ->
-                ch.setEqArrays(FloatArray(7) { 0f }, null, null)
-                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
-                refreshAll()
-            }
-            .show()
+        val gDlg = android.app.Dialog(this)
+        gDlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        gDlg.setCanceledOnTouchOutside(true)
+        val gShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 16, 1)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val gHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(8))
+        }
+        gHdr.addView(TextView(this).apply {
+            text = "GRAPHIC EQ • ${ch.name}"
+            textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(cyanColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        gHdr.addView(TextView(this).apply {
+            text = "×"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+            setPadding(dp(8), 0, dp(4), 0); setOnClickListener { refreshAll(); gDlg.dismiss() }
+        })
+        gShell.addView(gHdr)
+        gShell.addView(root)
+        val gFoot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(10), 0, 0) }
+        gFoot.addView(makePillBtn("RESET 0 dB", false, mutedText) {
+            ch.setEqArrays(FloatArray(7) { 0f }, null, null)
+            if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+            refreshAll(); gDlg.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(5) })
+        gFoot.addView(makePillBtn("PRO EQ", false, indigoColor) {
+            gDlg.dismiss(); showVisualEqDialog(safeIdx)
+        }, LinearLayout.LayoutParams(0, dp(34), 0.95f).apply { rightMargin = dp(5) })
+        gFoot.addView(makePillBtn("DONE", true, cyanColor) {
+            refreshAll(); gDlg.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(34), 1.1f))
+        gShell.addView(gFoot)
+        gDlg.setContentView(gShell)
+        gDlg.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.94f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        gDlg.show()
     }
 
     private fun showVisualEqDialog(chIdx: Int, slotKey: String = "0_eq", currentName: String = "Pro EQ 7-Band") {
@@ -2551,17 +2931,65 @@ class MainActivity : Activity() {
             addMusicExtra("Stereo Width", 180, (ch.musicStereoWidth * 100f).roundToInt(), { "$it%" }) { ch.musicStereoWidth = it / 100f }
         }
 
-        val dlg = AlertDialog.Builder(this)
-            .setTitle("PRO EQ 7-BAND • ${ch.name} (${if (ch.eqEnabled) "ON" else "BYPASS"})")
-            .setView(ScrollView(this).apply { addView(container) })
-            .setPositiveButton("Done") { _, _ -> buildMixerStrips() }
-            .setNegativeButton(if (ch.eqEnabled) "Bypass" else "Aktifkan") { _, _ ->
-                ch.eqEnabled = !ch.eqEnabled
-                if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
-                buildMixerStrips()
-            }
-            .setNeutralButton("Replace / Clear") { _, _ -> openPluginPicker(safeIdx, slotKey) }
-            .create()
+        val dlg = android.app.Dialog(this)
+        dlg.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dlg.setCanceledOnTouchOutside(true)
+        val eqShell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 16, 1)
+            setPadding(dp(12), dp(12), dp(12), dp(12))
+        }
+        val eqHdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(6))
+        }
+        eqHdr.addView(TextView(this).apply {
+            text = "PRO EQ 7-BAND • ${ch.name}"
+            textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        lateinit var eqFootBypass: TextView
+        val eqPill = TextView(this).apply {
+            textSize = 9.5f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
+            setPadding(dp(12), dp(5), dp(12), dp(5))
+        }
+        fun syncEqPill() {
+            eqPill.text = if (ch.eqEnabled) "ON" else "BYPASS"
+            eqPill.setTextColor(if (ch.eqEnabled) Color.parseColor("#08131d") else mutedText)
+            eqPill.background = cardBg(if (ch.eqEnabled) cyanColor else slotBg, if (ch.eqEnabled) cyanColor else borderColor, 14, 1)
+            eqFootBypass.text = if (ch.eqEnabled) "BYPASS" else "ENABLE"
+            eqFootBypass.setTextColor(if (ch.eqEnabled) mutedText else emeraldColor)
+            eqFootBypass.background = cardBg(slotBg, if (ch.eqEnabled) borderColor else emeraldColor, 9, 1)
+        }
+        val toggleEq: () -> Unit = {
+            ch.eqEnabled = !ch.eqEnabled
+            if (safeIdx == 1) applyMusicSystemEq(ch) else engine.syncFilters(safeIdx)
+            syncEqPill(); buildMixerStrips()
+        }
+        eqPill.setOnClickListener { toggleEq() }
+        eqHdr.addView(eqPill, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(26)).apply { rightMargin = dp(8) })
+        eqHdr.addView(TextView(this).apply {
+            text = "×"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+            setPadding(dp(8), 0, dp(4), 0); setOnClickListener { buildMixerStrips(); dlg.dismiss() }
+        })
+        eqShell.addView(eqHdr)
+        eqShell.addView(ScrollView(this).apply { addView(container) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        val eqFoot = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; setPadding(0, dp(8), 0, 0) }
+        eqFoot.addView(makePillBtn("GANTI", false, mutedText) {
+            dlg.dismiss(); openPluginPicker(safeIdx, slotKey)
+        }, LinearLayout.LayoutParams(0, dp(34), 0.9f).apply { rightMargin = dp(5) })
+        eqFootBypass = makePillBtn(if (ch.eqEnabled) "BYPASS" else "ENABLE", false, mutedText) { toggleEq() }
+        eqFoot.addView(eqFootBypass, LinearLayout.LayoutParams(0, dp(34), 1f).apply { rightMargin = dp(5) })
+        eqFoot.addView(makePillBtn("DONE", true, cyanColor) {
+            buildMixerStrips(); dlg.dismiss()
+        }, LinearLayout.LayoutParams(0, dp(34), 1.2f))
+        eqShell.addView(eqFoot)
+        syncEqPill()
+        dlg.setContentView(eqShell)
+        dlg.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.95f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
         val rtaRun = object : Runnable {
             override fun run() {
                 if (!dlg.isShowing) return
@@ -2574,17 +3002,58 @@ class MainActivity : Activity() {
         uiHandler.post(rtaRun)
     }
 
+    private fun showStudioListDialog(title: String, accent: Int, labels: List<String>, onSelect: (Int) -> Unit) {
+        val d = android.app.Dialog(this)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setCanceledOnTouchOutside(true)
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 16, 1)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+        }
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(8))
+        }
+        hdr.addView(TextView(this).apply {
+            text = title.uppercase()
+            textSize = 13f; typeface = Typeface.DEFAULT_BOLD; setTextColor(accent)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        hdr.addView(TextView(this).apply {
+            text = "×"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+            setPadding(dp(8), 0, dp(4), 0); setOnClickListener { d.dismiss() }
+        })
+        shell.addView(hdr)
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labels.forEachIndexed { idx, lbl ->
+            listCol.addView(TextView(this).apply {
+                text = lbl; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
+                background = cardBg(slotBg, borderColor, 9, 1)
+                setPadding(dp(12), dp(11), dp(12), dp(11))
+                setOnClickListener { d.dismiss(); onSelect(idx) }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                if (idx < labels.lastIndex) bottomMargin = dp(5)
+            })
+        }
+        shell.addView(ScrollView(this).apply { addView(listCol) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        shell.addView(makePillBtn("TUTUP", false, mutedText) { d.dismiss() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply { topMargin = dp(8) })
+        d.setContentView(shell)
+        d.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        d.show()
+    }
+
     private fun showSendTargetPicker(key: String) {
         val labels = arrayOf("REV — Reverb", "DLY — Delay / Echo", "HRM — Harmony", "MON — Monitor / Aux", "OFF — Nonaktif")
         val codes = arrayOf("REV", "DLY", "HRM", "MON", "OFF")
-        AlertDialog.Builder(this)
-            .setTitle("Pilih Tujuan FX / Send")
-            .setItems(labels) { _, which ->
-                sendTargets[key] = codes[which]
-                buildMixerStrips()
-            }
-            .setNegativeButton("Batal", null)
-            .show()
+        showStudioListDialog("Tujuan FX / Send", indigoColor, labels.toList()) { which ->
+            sendTargets[key] = codes[which]
+            buildMixerStrips()
+        }
     }
 
     private fun showAddChannelDialog() {
@@ -2627,26 +3096,22 @@ class MainActivity : Activity() {
             labels.add("$tag • $name")
             devices.add(d)
         }
-        AlertDialog.Builder(this)
-            .setTitle("Pilih Output (MAIN L / R)")
-            .setItems(labels.toTypedArray()) { _, which ->
-                val chosen = devices[which]
-                engine.applyPreferredOutputDevice(chosen)
-                if (chosen == null) {
-                    masterOutputLabel = "STEREO BUS"
-                    masterOutputSub = "MAIN L / MAIN R"
-                } else {
-                    val tag = formatOutputTypeTag(chosen.type)
-                    val rawName = chosen.productName?.toString()?.trim().orEmpty()
-                    val shortName = if (rawName.length > 9) rawName.take(9).trim().uppercase() else rawName.uppercase()
-                    masterOutputLabel = if (shortName.isNotEmpty()) "$tag • $shortName" else "$tag OUT"
-                    masterOutputSub = if (tag == "USB") "USB OUTPUT" else "$tag OUTPUT"
-                }
-                refreshDeviceSummary()
-                buildMixerStrips()
+        showStudioListDialog("Output MAIN L / R", amberColor, labels) { which ->
+            val chosen = devices[which]
+            engine.applyPreferredOutputDevice(chosen)
+            if (chosen == null) {
+                masterOutputLabel = "STEREO BUS"
+                masterOutputSub = "MAIN L / MAIN R"
+            } else {
+                val tag = formatOutputTypeTag(chosen.type)
+                val rawName = chosen.productName?.toString()?.trim().orEmpty()
+                val shortName = if (rawName.length > 9) rawName.take(9).trim().uppercase() else rawName.uppercase()
+                masterOutputLabel = if (shortName.isNotEmpty()) "$tag • $shortName" else "$tag OUT"
+                masterOutputSub = if (tag == "USB") "USB OUTPUT" else "$tag OUTPUT"
             }
-            .setNegativeButton("Tutup", null)
-            .show()
+            refreshDeviceSummary()
+            buildMixerStrips()
+        }
     }
 
     private fun showInputSourcePicker(chIdx: Int) {
@@ -2660,26 +3125,22 @@ class MainActivity : Activity() {
                 labels.add("$tag • $name")
                 devices.add(d)
             }
-            AlertDialog.Builder(this)
-                .setTitle("Pilih Input VOCAL (CH 1)")
-                .setItems(labels.toTypedArray()) { _, which ->
-                    val chosen = devices[which]
-                    engine.applyPreferredInputDevice(chosen)
-                    if (chosen == null) {
-                        vocalInputLabel = "INSERT"
-                        vocalInputSub = "MIC / USB IN"
-                    } else {
-                        val tag = formatInputTypeTag(chosen.type)
-                        val rawName = chosen.productName?.toString()?.trim().orEmpty()
-                        val shortName = if (rawName.length > 9) rawName.take(9).trim().uppercase() else rawName.uppercase()
-                        vocalInputLabel = if (shortName.isNotEmpty()) "$tag • $shortName" else "$tag IN"
-                        vocalInputSub = if (tag == "USB") "USB INTERFACE" else "$tag INPUT"
-                    }
-                    refreshDeviceSummary()
-                    buildMixerStrips()
+            showStudioListDialog("Input VOCAL (CH 1)", cyanColor, labels) { which ->
+                val chosen = devices[which]
+                engine.applyPreferredInputDevice(chosen)
+                if (chosen == null) {
+                    vocalInputLabel = "INSERT"
+                    vocalInputSub = "MIC / USB IN"
+                } else {
+                    val tag = formatInputTypeTag(chosen.type)
+                    val rawName = chosen.productName?.toString()?.trim().orEmpty()
+                    val shortName = if (rawName.length > 9) rawName.take(9).trim().uppercase() else rawName.uppercase()
+                    vocalInputLabel = if (shortName.isNotEmpty()) "$tag • $shortName" else "$tag IN"
+                    vocalInputSub = if (tag == "USB") "USB INTERFACE" else "$tag INPUT"
                 }
-                .setNegativeButton("Tutup", null)
-                .show()
+                refreshDeviceSummary()
+                buildMixerStrips()
+            }
         } else {
             val options = mutableListOf(
                 Triple("YOUTUBE • Stereo Embed", "INSERT", "YOUTUBE L/R"),
@@ -2698,19 +3159,15 @@ class MainActivity : Activity() {
                 val shortName = if (name.length > 8) name.take(8).trim().uppercase() else name.uppercase()
                 options.add(Triple("$tag • $name", "$tag • $shortName", "USB STEREO IN"))
             }
-            AlertDialog.Builder(this)
-                .setTitle("Pilih Input MUSIC ST (CH 2)")
-                .setItems(options.map { it.first }.toTypedArray()) { _, which ->
-                    val sel = options[which]
-                    musicInputLabel = sel.second
-                    musicInputSub = sel.third
-                    buildMixerStrips()
-                    if (which == 0) {
-                        switchTab(2)
-                    }
+            showStudioListDialog("Input MUSIC ST (CH 2)", emeraldColor, options.map { it.first }) { which ->
+                val sel = options[which]
+                musicInputLabel = sel.second
+                musicInputSub = sel.third
+                buildMixerStrips()
+                if (which == 0) {
+                    switchTab(2)
                 }
-                .setNegativeButton("Tutup", null)
-                .show()
+            }
         }
     }
 
@@ -4215,10 +4672,112 @@ class MainActivity : Activity() {
         }.start()
     }
 
+    private fun updateLicenseCardUi() {
+        val tv = licenseStatusTv ?: return
+        tv.text = LicenseManager.getStatusLabel(this)
+        tv.setTextColor(
+            when {
+                LicenseManager.isActivated(this) -> emeraldColor
+                LicenseManager.isTrialActive(this) -> amberColor
+                else -> redColor
+            }
+        )
+    }
+
+    private fun showLicenseDialog() {
+        val devId = LicenseManager.getDeviceId(this)
+        val activated = LicenseManager.isActivated(this)
+        val trialOk = LicenseManager.isTrialActive(this)
+        val statusCol = when {
+            activated -> emeraldColor
+            trialOk -> amberColor
+            else -> redColor
+        }
+
+        val dialog = android.app.Dialog(this)
+        dialog.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        dialog.setCanceledOnTouchOutside(true)
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(bgColor, borderColor, 14, 1)
+            setPadding(dp(16), dp(14), dp(16), dp(14))
+        }
+        root.addView(TextView(this).apply {
+            text = "GLADMIX • LISENSI & AKTIVASI"
+            textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(accentColor)
+        })
+        root.addView(TextView(this).apply {
+            text = LicenseManager.getStatusLabel(this@MainActivity)
+            textSize = 11.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(statusCol)
+            setPadding(0, dp(4), 0, dp(10))
+        })
+
+        val idBox = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(slotBg, borderColor, 9, 1)
+            setPadding(dp(10), dp(8), dp(8), dp(8))
+        }
+        idBox.addView(TextView(this).apply {
+            text = devId
+            textSize = 13.5f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
+        }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+        idBox.addView(makePillBtn("SALIN ID", true, cyanColor) {
+            val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+            cb.setPrimaryClip(android.content.ClipData.newPlainText("GLADMIX Device ID", devId))
+            Toast.makeText(this@MainActivity, "ID Perangkat disalin: $devId", Toast.LENGTH_SHORT).show()
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(30)))
+        root.addView(idBox, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(10) })
+
+        if (!activated) {
+            val input = android.widget.EditText(this).apply {
+                hint = "GLAD-XXXX-XXXX-XXXX"
+                setHintTextColor(mutedText)
+                setTextColor(textColor)
+                textSize = 14f
+                typeface = Typeface.DEFAULT_BOLD
+                isSingleLine = true
+                background = cardBg(surfaceColor, borderColor, 9, 1)
+                setPadding(dp(12), dp(10), dp(12), dp(10))
+            }
+            root.addView(input, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply { bottomMargin = dp(8) })
+            root.addView(makePillBtn("AKTIFKAN SEKARANG", true, emeraldColor) {
+                val entered = input.text?.toString() ?: ""
+                if (LicenseManager.activateWithCode(this@MainActivity, entered)) {
+                    updateLicenseCardUi()
+                    Toast.makeText(this@MainActivity, "Aktivasi berhasil! GLADMIX FULL aktif permanen.", Toast.LENGTH_LONG).show()
+                    dialog.dismiss()
+                } else {
+                    Toast.makeText(this@MainActivity, "Kode aktivasi tidak cocok dengan perangkat ini.", Toast.LENGTH_LONG).show()
+                }
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(38)).apply { bottomMargin = dp(6) })
+            root.addView(makePillBtn("SALIN PESAN ORDER", false, amberColor) {
+                val msg = "Halo, saya mau aktivasi GLADMIX Full. ID Perangkat: $devId"
+                val cb = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cb.setPrimaryClip(android.content.ClipData.newPlainText("Order GLADMIX", msg))
+                Toast.makeText(this@MainActivity, "Pesan order disalin — silakan kirim ke penjual.", Toast.LENGTH_SHORT).show()
+            }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply { bottomMargin = dp(6) })
+        }
+
+        root.addView(makePillBtn("TUTUP", false, mutedText) { dialog.dismiss() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)))
+
+        dialog.setContentView(root)
+        dialog.window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+        dialog.window?.setLayout((resources.displayMetrics.widthPixels * 0.90f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        dialog.show()
+    }
+
     private fun toggleEngine() {
         if (engine.isRunning) {
             engine.stop()
         try { MixerService.stop(this) } catch (_: Exception) {}; try { MixerService.stop(this) } catch (_: Exception) {}; updateStatus(false); return
+        }
+        if (!LicenseManager.hasFullAccess(this)) {
+            Toast.makeText(this, "Trial 24 jam berakhir. Masukkan kode aktivasi untuk melanjutkan.", Toast.LENGTH_LONG).show()
+            showLicenseDialog()
+            return
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             requestPermissions(arrayOf(Manifest.permission.RECORD_AUDIO), 101); return
@@ -4858,179 +5417,186 @@ class MainActivity : Activity() {
     private fun showSceneRecallDialog() {
         val sp = getSharedPreferences("gladmix_scenes", Context.MODE_PRIVATE)
         val arr = try { org.json.JSONArray(sp.getString("scenes_json", "[]")) } catch (_: Throwable) { org.json.JSONArray() }
-        val items = mutableListOf<String>("+ Store New Scene...")
-        for (i in 0 until arr.length()) {
-            val o = arr.optJSONObject(i)
-            items.add(o?.optString("name", "Scene ${i + 1}") ?: "Scene ${i + 1}")
+
+        val d = android.app.Dialog(this)
+        d.requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+        d.setCanceledOnTouchOutside(true)
+
+        val shell = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = cardBg(surfaceColor, borderColor, 16, 1)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
         }
-        AlertDialog.Builder(this)
-            .setTitle("SCENE RECALL (${arr.length()}/12)")
-            .setItems(items.toTypedArray()) { _, which ->
-                if (which == 0) {
-                    val et = EditText(this).apply { hint = "Misal: Pop Ballad / Dangdut Live" }
-                    AlertDialog.Builder(this)
-                        .setTitle("Simpan Scene Baru")
-                        .setView(et)
-                        .setPositiveButton("Simpan") { _, _ ->
-                            val ch0 = engine.channels[0]
-                            val ch1 = engine.channels[1]
-                            val fx = engine.channels[2]
-                            val name = et.text?.toString()?.trim().orEmpty().ifBlank { "Scene ${arr.length() + 1}" }
-                            val o = org.json.JSONObject().apply {
-                                put("name", name)
-                                put("vGain", ch0.gain.toDouble())
-                                put("vInDb", ch0.inputGainDb.toDouble())
-                                put("vMute", ch0.muted)
-                                put("vHpfEn", ch0.hpfEnabled)
-                                put("vHpfHz", ch0.hpfFreq.toDouble())
-                                put("vGateEn", ch0.gateEnabled)
-                                put("vCompEn", ch0.compEnabled)
-                                put("vDeEssEn", ch0.deEsserEnabled)
-                                put("vClarityEn", ch0.clarityEnabled)
-                                put("vDynEqEn", ch0.dynEqEnabled)
-                                put("vEqEn", ch0.eqEnabled)
-                                put("vEqG", floatArrayToJson(ch0.getEqGains()))
-                                put("vEqF", floatArrayToJson(ch0.getEqFreqs()))
-                                put("vEqQ", floatArrayToJson(ch0.getEqQs()))
-                                put("vRevEn", ch0.reverbEnabled)
-                                put("vRevSend", ch0.reverbSend.toDouble())
-                                put("vDlyEn", ch0.delayEnabled)
-                                put("vDlySend", ch0.echoSend.toDouble())
-                                put("vHrmEn", ch0.harmonyEnabled)
-                                put("vHrmSend", ch0.harmonySend.toDouble())
+        val hdr = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, 0, 0, dp(10))
+        }
+        hdr.addView(TextView(this).apply {
+            text = "SCENE RECALL  (${arr.length()}/12)"
+            textSize = 14f; typeface = Typeface.DEFAULT_BOLD; setTextColor(amberColor)
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        })
+        hdr.addView(TextView(this).apply {
+            text = "×"; textSize = 18f; typeface = Typeface.DEFAULT_BOLD; setTextColor(mutedText)
+            setPadding(dp(8), 0, dp(4), 0); setOnClickListener { d.dismiss() }
+        })
+        shell.addView(hdr)
 
-                                put("mGain", ch1.gain.toDouble())
-                                put("mMute", ch1.muted)
-                                put("mEqEn", ch1.eqEnabled)
-                                put("mEqG", floatArrayToJson(ch1.getEqGains()))
-                                put("mEqF", floatArrayToJson(ch1.getEqFreqs()))
-                                put("mEqQ", floatArrayToJson(ch1.getEqQs()))
-                                put("mEqName", activeMusicEq)
-
-                                put("fxGain", fx.gain.toDouble())
-                                put("fxMute", fx.muted)
-                                put("fxRevEn", fx.reverbEnabled)
-                                put("fxRevSend", fx.reverbSend.toDouble())
-                                put("fxDlyEn", fx.delayEnabled)
-                                put("fxDlySend", fx.echoSend.toDouble())
-                                put("fxHrmEn", fx.harmonyEnabled)
-                                put("fxHrmSend", fx.harmonySend.toDouble())
-                                put("fxPpEn", fx.pingPongEnabled)
-                                put("fxChoEn", fx.chorusEnabled)
-                                put("fxWidEn", fx.widenerEnabled)
-
-                                put("mL", engine.masterGainL.toDouble())
-                                put("mR", engine.masterGainR.toDouble())
-                                put("revMix", engine.reverbMix.toDouble())
-                                put("revMode", engine.reverbMode)
-                                put("dlyMix", engine.echoMix.toDouble())
-                                put("dlyMs", engine.echoDelayMs)
-                                put("hrmMix", engine.harmonyMix.toDouble())
-                                put("hrmMode", engine.harmonyMode)
-                                put("hrmKey", engine.harmonyKeyRoot)
-                                put("duckEn", engine.autoDuckEnabled)
-                                put("duckDb", engine.autoDuckDepthDb.toDouble())
-                            }
-                            val next = org.json.JSONArray()
-                            val startIdx = if (arr.length() >= 12) 1 else 0
-                            for (k in startIdx until arr.length()) next.put(arr.get(k))
-                            next.put(o)
-                            val ok = sp.edit().putString("scenes_json", next.toString()).commit()
-                            if (ok) {
-                                Toast.makeText(this, "Scene '$name' tersimpan! (${next.length()}/12)", Toast.LENGTH_SHORT).show()
-                            } else {
-                                Toast.makeText(this, "Gagal menyimpan scene", Toast.LENGTH_SHORT).show()
-                            }
-                        }
-                        .setNegativeButton("Batal", null)
-                        .show()
-                } else {
-                    val idx = which - 1
-                    val o = arr.optJSONObject(idx) ?: return@setItems
-                    val sName = o.optString("name", "Scene")
-                    AlertDialog.Builder(this)
-                        .setTitle("Scene: $sName")
-                        .setPositiveButton("Aktifkan") { _, _ ->
-                            val ch0 = engine.channels[0]
-                            val ch1 = engine.channels[1]
-                            val fx = engine.channels[2]
-
-                            ch0.gain = o.optDouble("vGain", ch0.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
-                            ch0.inputGainDb = o.optDouble("vInDb", ch0.inputGainDb.toDouble()).toFloat()
-                            ch0.muted = o.optBoolean("vMute", ch0.muted)
-                            ch0.hpfEnabled = o.optBoolean("vHpfEn", ch0.hpfEnabled)
-                            ch0.hpfFreq = o.optDouble("vHpfHz", ch0.hpfFreq.toDouble()).toFloat().coerceIn(40f, 220f)
-                            ch0.gateEnabled = o.optBoolean("vGateEn", ch0.gateEnabled)
-                            ch0.compEnabled = o.optBoolean("vCompEn", ch0.compEnabled)
-                            ch0.deEsserEnabled = o.optBoolean("vDeEssEn", ch0.deEsserEnabled)
-                            ch0.clarityEnabled = o.optBoolean("vClarityEn", ch0.clarityEnabled)
-                            ch0.dynEqEnabled = o.optBoolean("vDynEqEn", ch0.dynEqEnabled)
-                            ch0.eqEnabled = o.optBoolean("vEqEn", ch0.eqEnabled)
-                            ch0.setEqArrays(
-                                jsonToFloatArray(o.optJSONArray("vEqG"), ch0.getEqGains()),
-                                jsonToFloatArray(o.optJSONArray("vEqF"), ch0.getEqFreqs()),
-                                jsonToFloatArray(o.optJSONArray("vEqQ"), ch0.getEqQs())
-                            )
-                            ch0.reverbEnabled = o.optBoolean("vRevEn", ch0.reverbEnabled)
-                            ch0.reverbSend = o.optDouble("vRevSend", ch0.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
-                            ch0.delayEnabled = o.optBoolean("vDlyEn", ch0.delayEnabled)
-                            ch0.echoSend = o.optDouble("vDlySend", ch0.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
-                            ch0.harmonyEnabled = o.optBoolean("vHrmEn", ch0.harmonyEnabled)
-                            ch0.harmonySend = o.optDouble("vHrmSend", ch0.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
-
-                            ch1.gain = o.optDouble("mGain", ch1.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
-                            ch1.muted = o.optBoolean("mMute", ch1.muted)
-                            ch1.eqEnabled = o.optBoolean("mEqEn", ch1.eqEnabled)
-                            ch1.setEqArrays(
-                                jsonToFloatArray(o.optJSONArray("mEqG"), ch1.getEqGains()),
-                                jsonToFloatArray(o.optJSONArray("mEqF"), ch1.getEqFreqs()),
-                                jsonToFloatArray(o.optJSONArray("mEqQ"), ch1.getEqQs())
-                            )
-                            activeMusicEq = o.optString("mEqName", activeMusicEq)
-
-                            fx.gain = o.optDouble("fxGain", fx.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
-                            fx.muted = o.optBoolean("fxMute", fx.muted)
-                            fx.reverbEnabled = o.optBoolean("fxRevEn", fx.reverbEnabled)
-                            fx.reverbSend = o.optDouble("fxRevSend", fx.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
-                            fx.delayEnabled = o.optBoolean("fxDlyEn", fx.delayEnabled)
-                            fx.echoSend = o.optDouble("fxDlySend", fx.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
-                            fx.harmonyEnabled = o.optBoolean("fxHrmEn", fx.harmonyEnabled)
-                            fx.harmonySend = o.optDouble("fxHrmSend", fx.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
-                            fx.pingPongEnabled = o.optBoolean("fxPpEn", fx.pingPongEnabled)
-                            fx.chorusEnabled = o.optBoolean("fxChoEn", fx.chorusEnabled)
-                            fx.widenerEnabled = o.optBoolean("fxWidEn", fx.widenerEnabled)
-
-                            engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat().coerceIn(0f, 1.5f)
-                            engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat().coerceIn(0f, 1.5f)
-                            engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat().coerceIn(0f, 1f)
-                            engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, VocalReverb.MODE_LABELS.lastIndex)
-                            engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat().coerceIn(0f, 1f)
-                            engine.echoDelayMs = o.optInt("dlyMs", engine.echoDelayMs).coerceIn(60, 600)
-                            engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat().coerceIn(0f, 1f)
-                            engine.harmonyMode = o.optInt("hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
-                            engine.harmonyKeyRoot = o.optInt("hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
-                            engine.autoDuckEnabled = o.optBoolean("duckEn", engine.autoDuckEnabled)
-                            engine.autoDuckDepthDb = o.optDouble("duckDb", engine.autoDuckDepthDb.toDouble()).toFloat().coerceIn(3f, 9f)
-
-                            applyMusicSystemEq(ch1)
-                            buildMusicEqRow()
-                            pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
-                            saveMixerState(false)
-                            refreshAll()
-                            Toast.makeText(this, "Scene '$sName' aktif!", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNegativeButton("Hapus") { _, _ ->
-                            val next = org.json.JSONArray()
-                            for (k in 0 until arr.length()) if (k != idx) next.put(arr.get(k))
-                            sp.edit().putString("scenes_json", next.toString()).commit()
-                            Toast.makeText(this, "Scene '$sName' dihapus", Toast.LENGTH_SHORT).show()
-                        }
-                        .setNeutralButton("Batal", null)
-                        .show()
-                }
+        // Quick inline store new scene row
+        val saveRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 0, 0, dp(10))
+        }
+        val nameInput = EditText(this).apply {
+            hint = "Nama scene baru (mis. Dangdut Live)"
+            setHintTextColor(mutedText); setTextColor(textColor); textSize = 12f; isSingleLine = true
+            background = cardBg(Color.parseColor("#0b0f16"), borderColor, 9, 1)
+            setPadding(dp(10), dp(9), dp(10), dp(9))
+        }
+        saveRow.addView(nameInput, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply { rightMargin = dp(6) })
+        saveRow.addView(makePillBtn("+ SIMPAN", true, emeraldColor) {
+            val ch0 = engine.channels[0]; val ch1 = engine.channels[1]; val fx = engine.channels[2]
+            val name = nameInput.text?.toString()?.trim().orEmpty().ifBlank { "Scene ${arr.length() + 1}" }
+            val o = org.json.JSONObject().apply {
+                put("name", name)
+                put("vGain", ch0.gain.toDouble()); put("vInDb", ch0.inputGainDb.toDouble()); put("vMute", ch0.muted)
+                put("vHpfEn", ch0.hpfEnabled); put("vHpfHz", ch0.hpfFreq.toDouble())
+                put("vGateEn", ch0.gateEnabled); put("vCompEn", ch0.compEnabled)
+                put("vDeEssEn", ch0.deEsserEnabled); put("vClarityEn", ch0.clarityEnabled)
+                put("vDynEqEn", ch0.dynEqEnabled); put("vEqEn", ch0.eqEnabled)
+                put("vEqG", floatArrayToJson(ch0.getEqGains())); put("vEqF", floatArrayToJson(ch0.getEqFreqs())); put("vEqQ", floatArrayToJson(ch0.getEqQs()))
+                put("vRevEn", ch0.reverbEnabled); put("vRevSend", ch0.reverbSend.toDouble())
+                put("vDlyEn", ch0.delayEnabled); put("vDlySend", ch0.echoSend.toDouble())
+                put("vHrmEn", ch0.harmonyEnabled); put("vHrmSend", ch0.harmonySend.toDouble())
+                put("mGain", ch1.gain.toDouble()); put("mMute", ch1.muted); put("mEqEn", ch1.eqEnabled)
+                put("mEqG", floatArrayToJson(ch1.getEqGains())); put("mEqF", floatArrayToJson(ch1.getEqFreqs())); put("mEqQ", floatArrayToJson(ch1.getEqQs()))
+                put("mEqName", activeMusicEq)
+                put("fxGain", fx.gain.toDouble()); put("fxMute", fx.muted)
+                put("fxRevEn", fx.reverbEnabled); put("fxRevSend", fx.reverbSend.toDouble())
+                put("fxDlyEn", fx.delayEnabled); put("fxDlySend", fx.echoSend.toDouble())
+                put("fxHrmEn", fx.harmonyEnabled); put("fxHrmSend", fx.harmonySend.toDouble())
+                put("fxPpEn", fx.pingPongEnabled); put("fxChoEn", fx.chorusEnabled); put("fxWidEn", fx.widenerEnabled)
+                put("mL", engine.masterGainL.toDouble()); put("mR", engine.masterGainR.toDouble())
+                put("revMix", engine.reverbMix.toDouble()); put("revMode", engine.reverbMode)
+                put("dlyMix", engine.echoMix.toDouble()); put("dlyMs", engine.echoDelayMs)
+                put("hrmMix", engine.harmonyMix.toDouble()); put("hrmMode", engine.harmonyMode); put("hrmKey", engine.harmonyKeyRoot)
+                put("duckEn", engine.autoDuckEnabled); put("duckDb", engine.autoDuckDepthDb.toDouble())
             }
-            .setNegativeButton("Tutup", null)
-            .show()
+            val next = org.json.JSONArray()
+            val startIdx = if (arr.length() >= 12) 1 else 0
+            for (k in startIdx until arr.length()) next.put(arr.get(k))
+            next.put(o)
+            if (sp.edit().putString("scenes_json", next.toString()).commit()) {
+                Toast.makeText(this, "Scene '$name' tersimpan! (${next.length()}/12)", Toast.LENGTH_SHORT).show()
+                d.dismiss(); showSceneRecallDialog()
+            } else {
+                Toast.makeText(this, "Gagal menyimpan scene", Toast.LENGTH_SHORT).show()
+            }
+        }, LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, dp(36)))
+        shell.addView(saveRow)
+
+        val listCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        if (arr.length() == 0) {
+            listCol.addView(TextView(this).apply {
+                text = "Belum ada scene tersimpan. Ketik nama di atas lalu tekan + SIMPAN."
+                textSize = 11f; setTextColor(mutedText); gravity = Gravity.CENTER; setPadding(dp(8), dp(14), dp(8), dp(14))
+            })
+        } else {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val sName = o.optString("name", "Scene ${i + 1}")
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+                    background = cardBg(slotBg, borderColor, 9, 1)
+                    setPadding(dp(10), dp(8), dp(8), dp(8))
+                }
+                row.addView(TextView(this).apply {
+                    text = "${i + 1}"
+                    textSize = 10f; typeface = Typeface.DEFAULT_BOLD; setTextColor(amberColor); gravity = Gravity.CENTER
+                    background = cardBg(Color.parseColor("#241e12"), amberColor, 6, 1)
+                }, LinearLayout.LayoutParams(dp(24), dp(24)).apply { rightMargin = dp(8) })
+                row.addView(TextView(this).apply {
+                    text = sName; textSize = 12f; typeface = Typeface.DEFAULT_BOLD; setTextColor(textColor)
+                    setOnClickListener {
+                        val ch0 = engine.channels[0]; val ch1 = engine.channels[1]; val fx = engine.channels[2]
+                        ch0.gain = o.optDouble("vGain", ch0.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                        ch0.inputGainDb = o.optDouble("vInDb", ch0.inputGainDb.toDouble()).toFloat()
+                        ch0.muted = o.optBoolean("vMute", ch0.muted)
+                        ch0.hpfEnabled = o.optBoolean("vHpfEn", ch0.hpfEnabled)
+                        ch0.hpfFreq = o.optDouble("vHpfHz", ch0.hpfFreq.toDouble()).toFloat().coerceIn(40f, 220f)
+                        ch0.gateEnabled = o.optBoolean("vGateEn", ch0.gateEnabled)
+                        ch0.compEnabled = o.optBoolean("vCompEn", ch0.compEnabled)
+                        ch0.deEsserEnabled = o.optBoolean("vDeEssEn", ch0.deEsserEnabled)
+                        ch0.clarityEnabled = o.optBoolean("vClarityEn", ch0.clarityEnabled)
+                        ch0.dynEqEnabled = o.optBoolean("vDynEqEn", ch0.dynEqEnabled)
+                        ch0.eqEnabled = o.optBoolean("vEqEn", ch0.eqEnabled)
+                        ch0.setEqArrays(jsonToFloatArray(o.optJSONArray("vEqG"), ch0.getEqGains()), jsonToFloatArray(o.optJSONArray("vEqF"), ch0.getEqFreqs()), jsonToFloatArray(o.optJSONArray("vEqQ"), ch0.getEqQs()))
+                        ch0.reverbEnabled = o.optBoolean("vRevEn", ch0.reverbEnabled)
+                        ch0.reverbSend = o.optDouble("vRevSend", ch0.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        ch0.delayEnabled = o.optBoolean("vDlyEn", ch0.delayEnabled)
+                        ch0.echoSend = o.optDouble("vDlySend", ch0.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        ch0.harmonyEnabled = o.optBoolean("vHrmEn", ch0.harmonyEnabled)
+                        ch0.harmonySend = o.optDouble("vHrmSend", ch0.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        ch1.gain = o.optDouble("mGain", ch1.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                        ch1.muted = o.optBoolean("mMute", ch1.muted)
+                        ch1.eqEnabled = o.optBoolean("mEqEn", ch1.eqEnabled)
+                        ch1.setEqArrays(jsonToFloatArray(o.optJSONArray("mEqG"), ch1.getEqGains()), jsonToFloatArray(o.optJSONArray("mEqF"), ch1.getEqFreqs()), jsonToFloatArray(o.optJSONArray("mEqQ"), ch1.getEqQs()))
+                        activeMusicEq = o.optString("mEqName", activeMusicEq)
+                        fx.gain = o.optDouble("fxGain", fx.gain.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                        fx.muted = o.optBoolean("fxMute", fx.muted)
+                        fx.reverbEnabled = o.optBoolean("fxRevEn", fx.reverbEnabled)
+                        fx.reverbSend = o.optDouble("fxRevSend", fx.reverbSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        fx.delayEnabled = o.optBoolean("fxDlyEn", fx.delayEnabled)
+                        fx.echoSend = o.optDouble("fxDlySend", fx.echoSend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        fx.harmonyEnabled = o.optBoolean("fxHrmEn", fx.harmonyEnabled)
+                        fx.harmonySend = o.optDouble("fxHrmSend", fx.harmonySend.toDouble()).toFloat().coerceIn(0f, 1f)
+                        fx.pingPongEnabled = o.optBoolean("fxPpEn", fx.pingPongEnabled)
+                        fx.chorusEnabled = o.optBoolean("fxChoEn", fx.chorusEnabled)
+                        fx.widenerEnabled = o.optBoolean("fxWidEn", fx.widenerEnabled)
+                        engine.masterGainL = o.optDouble("mL", engine.masterGainL.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                        engine.masterGainR = o.optDouble("mR", engine.masterGainR.toDouble()).toFloat().coerceIn(0f, 1.5f)
+                        engine.reverbMix = o.optDouble("revMix", engine.reverbMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                        engine.reverbMode = o.optInt("revMode", engine.reverbMode).coerceIn(0, VocalReverb.MODE_LABELS.lastIndex)
+                        engine.echoMix = o.optDouble("dlyMix", engine.echoMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                        engine.echoDelayMs = o.optInt("dlyMs", engine.echoDelayMs).coerceIn(60, 600)
+                        engine.harmonyMix = o.optDouble("hrmMix", engine.harmonyMix.toDouble()).toFloat().coerceIn(0f, 1f)
+                        engine.harmonyMode = o.optInt("hrmMode", engine.harmonyMode).coerceIn(0, VocalHarmony.MODE_LABELS.lastIndex)
+                        engine.harmonyKeyRoot = o.optInt("hrmKey", engine.harmonyKeyRoot).coerceIn(-1, 11)
+                        engine.autoDuckEnabled = o.optBoolean("duckEn", engine.autoDuckEnabled)
+                        engine.autoDuckDepthDb = o.optDouble("duckDb", engine.autoDuckDepthDb.toDouble()).toFloat().coerceIn(3f, 9f)
+                        applyMusicSystemEq(ch1); buildMusicEqRow()
+                        pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
+                        saveMixerState(false); refreshAll()
+                        Toast.makeText(this@MainActivity, "Scene '$sName' aktif!", Toast.LENGTH_SHORT).show()
+                        d.dismiss()
+                    }
+                }, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+                val delIdx = i
+                row.addView(TextView(this).apply {
+                    text = "×"; textSize = 15f; typeface = Typeface.DEFAULT_BOLD; setTextColor(redColor); gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(2), dp(6), dp(2))
+                    setOnClickListener {
+                        val next = org.json.JSONArray()
+                        for (k in 0 until arr.length()) if (k != delIdx) next.put(arr.get(k))
+                        sp.edit().putString("scenes_json", next.toString()).commit()
+                        Toast.makeText(this@MainActivity, "Scene '$sName' dihapus", Toast.LENGTH_SHORT).show()
+                        d.dismiss(); showSceneRecallDialog()
+                    }
+                })
+                listCol.addView(row, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                    bottomMargin = dp(5)
+                })
+            }
+        }
+        shell.addView(ScrollView(this).apply { addView(listCol) },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT))
+        shell.addView(makePillBtn("TUTUP", false, mutedText) { d.dismiss() },
+            LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(34)).apply { topMargin = dp(8) })
+        d.setContentView(shell)
+        d.window?.apply {
+            setBackgroundDrawable(android.graphics.drawable.ColorDrawable(Color.TRANSPARENT))
+            setLayout((resources.displayMetrics.widthPixels * 0.92f).toInt(), android.view.WindowManager.LayoutParams.WRAP_CONTENT)
+        }
+        d.show()
     }
 
     private fun formatCueTime(sec: Double): String {
