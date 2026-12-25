@@ -1681,7 +1681,22 @@ class MainActivity : Activity() {
             l.contains("gate") -> ch.gateEnabled = enabled
             l.contains("hpf") || l.contains("cut") -> { ch.hpfEnabled = enabled; engine.syncFilters(ch.index) }
             l.contains("de-ess") || l.contains("deess") -> ch.deEsserEnabled = enabled
-            l.contains("harm") -> ch.harmonyEnabled = enabled
+            l.contains("harm") -> {
+                ch.harmonyEnabled = enabled
+                engine.channels[2].harmonyEnabled = enabled
+                if (enabled) ensureHarmonyAudible()
+            }
+        }
+    }
+
+    private fun ensureHarmonyAudible() {
+        val fx = engine.channels[2]
+        if (engine.harmonyMix < 0.45f) engine.harmonyMix = 0.45f
+        if (fx.harmonySend < 0.65f) fx.harmonySend = 0.65f
+        if (engine.useAaudio) {
+            Toast.makeText(this, "Info: Mode AAUDIO LOW-LAT tidak memproses Harmony. Matikan di SYSTEM.", Toast.LENGTH_LONG).show()
+        } else if (autoFxMutedByPause) {
+            Toast.makeText(this, "Info: AUTO-FX sedang menahan efek karena YouTube pause.", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -2188,6 +2203,7 @@ class MainActivity : Activity() {
             "toggle_harmony" -> {
                 val next = !(ch0.harmonyEnabled && fx.harmonyEnabled)
                 ch0.harmonyEnabled = next; fx.harmonyEnabled = next
+                if (next) ensureHarmonyAudible()
                 refreshAll()
             }
             "pad_1", "pad_2", "pad_3", "pad_4", "pad_5", "pad_6", "pad_7", "pad_8" -> {
@@ -3204,11 +3220,10 @@ class MainActivity : Activity() {
         ms2.addView(makeSlotBtn("Soft Limiter", true, emeraldColor) {}, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, dp(24)).apply { bottomMargin = dp(2) })
         mst.addView(ms2)
 
-        mst.addView(View(this), LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
         val mfz = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
-            setPadding(dp(4), dp(if (isLandNow) 4 else 6), dp(4), dp(if (isLandNow) 4 else 6))
+            setPadding(dp(4), dp(if (isLandNow) 6 else 10), dp(4), dp(if (isLandNow) 6 else 8))
         }
         val mL = VerticalMeterView(this)
         val mR = VerticalMeterView(this)
@@ -3220,13 +3235,13 @@ class MainActivity : Activity() {
         val fR = VerticalFaderView(this, 0f, 150f, engine.masterGainR * 100f, cyanColor, { "R${it.roundToInt()}%" }) { v, _ ->
             engine.masterGainR = v / 100f; pushYoutubeVolume(engine.getEffectiveYoutubeVolumePercent())
         }
-        mfz.addView(mL, LinearLayout.LayoutParams(dp(11), sharedMeterH))
+        mfz.addView(mL, LinearLayout.LayoutParams(dp(11), LinearLayout.LayoutParams.MATCH_PARENT))
         fL.isLocked = faderLocked; fL.onLockedTap = { notifyFaderLocked() }; faderViews.add(fL)
         fR.isLocked = faderLocked; fR.onLockedTap = { notifyFaderLocked() }; faderViews.add(fR)
-        mfz.addView(fL, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { leftMargin = dp(3) })
-        mfz.addView(fR, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), sharedFaderH).apply { rightMargin = dp(3) })
-        mfz.addView(mR, LinearLayout.LayoutParams(dp(11), sharedMeterH))
-        mst.addView(mfz)
+        mfz.addView(fL, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), LinearLayout.LayoutParams.MATCH_PARENT).apply { leftMargin = dp(3) })
+        mfz.addView(fR, LinearLayout.LayoutParams(dp(if (isLandNow) 44 else 48), LinearLayout.LayoutParams.MATCH_PARENT).apply { rightMargin = dp(3) })
+        mfz.addView(mR, LinearLayout.LayoutParams(dp(11), LinearLayout.LayoutParams.MATCH_PARENT))
+        mst.addView(mfz, LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, 0, 1f))
 
         val mnp = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER
@@ -3393,10 +3408,15 @@ class MainActivity : Activity() {
                 val next = !(ch0.harmonyEnabled && fx.harmonyEnabled)
                 ch0.harmonyEnabled = next
                 fx.harmonyEnabled = next
-                if (next && fx.harmonySend < 0.1f) fx.harmonySend = 0.65f
+                if (next) ensureHarmonyAudible()
                 refreshAll()
             },
-            onEdit = { showPluginSlotDialog(0, "0_s7", "Harmony", ch0.harmonyEnabled) { ch0.harmonyEnabled = !ch0.harmonyEnabled; fx.harmonyEnabled = ch0.harmonyEnabled; refreshAll() } }
+            onEdit = { showPluginSlotDialog(0, "0_s7", "Harmony", ch0.harmonyEnabled) {
+                val next = !ch0.harmonyEnabled
+                ch0.harmonyEnabled = next; fx.harmonyEnabled = next
+                if (next) ensureHarmonyAudible()
+                refreshAll()
+            } }
         )
         val fRev = makeFxToggleTile(
             "REVERB", "${VocalReverb.MODE_SHORT.getOrElse(engine.reverbMode) { "ROOM" }} • ${(engine.reverbMix * 100).roundToInt()}%", fx.reverbEnabled, emeraldColor,
@@ -3486,7 +3506,10 @@ class MainActivity : Activity() {
         }, LinearLayout.LayoutParams(0, dp(30), 0.8f).apply { rightMargin = dp(4) })
         hrmSubBar.addView(makePillBtn("ATUR ▾", false, indigoColor) {
             showPluginSlotDialog(0, "0_s7", "Harmony", ch0.harmonyEnabled) {
-                ch0.harmonyEnabled = !ch0.harmonyEnabled; fx.harmonyEnabled = ch0.harmonyEnabled; refreshAll()
+                val next = !ch0.harmonyEnabled
+                ch0.harmonyEnabled = next; fx.harmonyEnabled = next
+                if (next) ensureHarmonyAudible()
+                refreshAll()
             }
         }, LinearLayout.LayoutParams(0, dp(30), 0.85f))
         hrmModeRow.addView(hrmSubBar)
@@ -4427,6 +4450,9 @@ class MainActivity : Activity() {
             prefs.putBoolean("ch_${idx}_deEssEn", ch.deEsserEnabled)
             prefs.putBoolean("ch_${idx}_compEn", ch.compEnabled)
             prefs.putBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
+            prefs.putFloat("ch_${idx}_revSend", ch.reverbSend)
+            prefs.putFloat("ch_${idx}_echoSend", ch.echoSend)
+            prefs.putFloat("ch_${idx}_hrmSend", ch.harmonySend)
             prefs.putBoolean("ch_${idx}_revEn", ch.reverbEnabled)
             prefs.putBoolean("ch_${idx}_dynEn", ch.dynEqEnabled)
             prefs.putFloat("ch_${idx}_dynFreq", ch.dynEqFreqHz)
@@ -4535,6 +4561,9 @@ class MainActivity : Activity() {
             ch.deEsserEnabled = p.getBoolean("ch_${idx}_deEssEn", ch.deEsserEnabled)
             ch.compEnabled = p.getBoolean("ch_${idx}_compEn", ch.compEnabled)
             ch.harmonyEnabled = p.getBoolean("ch_${idx}_hrmEn", ch.harmonyEnabled)
+            ch.reverbSend = p.getFloat("ch_${idx}_revSend", ch.reverbSend).coerceIn(0f, 1f)
+            ch.echoSend = p.getFloat("ch_${idx}_echoSend", ch.echoSend).coerceIn(0f, 1f)
+            ch.harmonySend = p.getFloat("ch_${idx}_hrmSend", ch.harmonySend).coerceIn(0f, 1f)
             ch.reverbEnabled = p.getBoolean("ch_${idx}_revEn", ch.reverbEnabled)
             ch.dynEqEnabled = p.getBoolean("ch_${idx}_dynEn", ch.dynEqEnabled)
             ch.dynEqFreqHz = p.getFloat("ch_${idx}_dynFreq", ch.dynEqFreqHz)
@@ -5786,7 +5815,7 @@ class MainActivity : Activity() {
         p2.addView(padBtn("HARMONY", hrmOn, indigoColor) {
             val next = !hrmOn
             ch0.harmonyEnabled = next; fx.harmonyEnabled = next
-            if (next && fx.harmonySend < 0.2f) fx.harmonySend = 0.62f
+            if (next) ensureHarmonyAudible()
             saveMixerState(false); buildFxTab(); dialog.dismiss(); showStageModeDialog()
         }, LinearLayout.LayoutParams(0, dp(58), 1f).apply { rightMargin = dp(6) })
         p2.addView(padBtn(if (autoCueEnabled) "CUE ●" else "CUE", autoCueEnabled, t.accent) {
