@@ -2157,7 +2157,7 @@ class MainActivity : Activity() {
                     val barW = dp(10).toFloat()
                     val midY = h * 0.5f
                     for (i in 0 until taps) {
-                        val amp = kotlin.math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.3f + engine.pingPongMix * 0.7f)
+                        val amp = Math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.3f + engine.pingPongMix * 0.7f)
                         val x = pad + (i.toFloat() / (taps - 1).coerceAtLeast(1)) * (gw - barW)
                         val len = (amp * gh * 0.45f).coerceAtLeast(dp(3).toFloat())
                         val isL = (i % 2 == 0)
@@ -2184,7 +2184,7 @@ class MainActivity : Activity() {
                     val taps = 7
                     val barW = dp(12).toFloat()
                     for (i in 0 until taps) {
-                        val amp = kotlin.math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.28f + engine.echoMix * 0.72f)
+                        val amp = Math.pow(fb.toDouble(), i.toDouble()).toFloat() * (0.28f + engine.echoMix * 0.72f)
                         val x = pad + (i.toFloat() / (taps - 1).coerceAtLeast(1)) * (gw - barW)
                         val top = (h - pad) - amp * gh
                         canvas.drawRoundRect(x, top, x + barW, h - pad, 4f, 4f,
